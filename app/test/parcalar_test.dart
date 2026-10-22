@@ -108,10 +108,13 @@ void main() {
         await tester.pump();
         final boundary =
             key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-        final image = await boundary.toImage(pixelRatio: 1);
-        final data = (await image.toByteData())!.buffer.asUint8List();
-        image.dispose();
-        return data;
+        final data = await tester.runAsync(() async {
+          final image = await boundary.toImage(pixelRatio: 1);
+          final byteData = await image.toByteData();
+          image.dispose();
+          return byteData!.buffer.asUint8List();
+        });
+        return data!;
       }
 
       final tiles = <Offset, ui.Image>{

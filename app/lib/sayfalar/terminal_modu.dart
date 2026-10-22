@@ -262,6 +262,7 @@ class _BasKonusDugmesiState extends State<_BasKonusDugmesi> {
       ),
     ),
   );
+}
 /// Immutable tile snapshot. Only changed tiles are uploaded to the GPU.
 class UzakGoruntu {
   final int width, height;

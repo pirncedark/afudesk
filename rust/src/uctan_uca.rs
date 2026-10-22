@@ -37,6 +37,7 @@ async fn terminal_hatasi_oturumu_kapatmaz_uc_baglanti_tekrarlanir() {
         i.kapat();
         olay_bekle(&mut h, |o| matches!(o, HostOlay::Koptu { .. })).await;
     }
+}
 /// Gerçek QUIC üzerinden, yalnız enjekte edilmiş girdinin değiştirdiği pikselleri ölçer.
 /// Fiziksel monitör/telefon sunumu değildir; yerel girdi -> çözülmüş kare ölçümüdür.
 #[tokio::test(flavor = "multi_thread")]

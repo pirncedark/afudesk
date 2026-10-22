@@ -985,7 +985,7 @@ async fn oturum(
     let _terminal_koruma = TerminalKoruma(terminal.clone());
     let terminal2 = terminal.clone();
     let (terminal_hata_tx, mut terminal_hata_rx) = mpsc::channel::<u64>(1);
-    let terminal_girdi_hata = terminal_hata_tx.clone();
+    let _terminal_girdi_hata = terminal_hata_tx.clone();
     let (nesil_tx, nesil_rx) = tokio::sync::watch::channel(0u64);
     let kareler = Arc::new(KareKuyrugu::default());
     let kare_tx = kareler.clone();
@@ -1450,7 +1450,7 @@ async fn oturum(
                         if matches!(&g, protokol::Girdi::Tus { basili: false, .. } |
                             protokol::Girdi::FareTus { basili: false, .. })
                             && !bekleyen_birakmalar.contains(&g) {
-                            bekleyen_birakmalar.push(g);
+                            bekleyen_birakmalar.push(g.clone());
                         }
                         if terminal_uyari_zamani.is_none_or(|z| z.elapsed() >= Duration::from_secs(2)) {
                             terminal_uyari_zamani = Some(std::time::Instant::now());
