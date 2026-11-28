@@ -1392,15 +1392,24 @@ async fn oturum(
                     terminal_secili = ac.is_some();
                     terminal_uyari_zamani = None;
                     let sonuc = if let Some(id) = ac {
-                        terminal_erisimi(izinler.kontrol, fabrika.terminal_destegi()).and_then(|_| {
-                            let mut t = terminal.lock().unwrap();
-                            // Önceki pencereyi geri yüklemeden yeni guard oluşturma.
-                            t.oturum.take();
-                            t.alan = None;
-                            t.nesil += 1;
-                            nesil_tx.send_replace(t.nesil);
-                            crate::terminal::TerminalOturumu::ac(id, en, boy).map(|o| t.oturum = Some(o))
-                        })
+                        match terminal_erisimi(izinler.kontrol, fabrika.terminal_destegi()) {
+                            Err(e) => Err(e),
+                            Ok(()) => {
+                                let hedef = if id == crate::terminal::YENI_TERMINAL {
+                                    tokio::task::spawn_blocking(crate::terminal::yeni_terminal)
+                                        .await.map_err(anyhow::Error::from).and_then(|r| r)
+                                } else {
+                                    Ok(id)
+                                };
+                                let mut t = terminal.lock().unwrap();
+                                t.oturum.take();
+                                t.alan = None;
+                                t.nesil += 1;
+                                nesil_tx.send_replace(t.nesil);
+                                hedef.and_then(|id| crate::terminal::TerminalOturumu::ac(id, en, boy))
+                                    .map(|oturum| t.oturum = Some(oturum))
+                            }
+                        }
                     } else {
                         let mut t = terminal.lock().unwrap();
                         t.oturum.take();

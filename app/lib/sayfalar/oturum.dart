@@ -18,6 +18,12 @@ import '../tema.dart';
 import '../terminal_girdi.dart';
 import 'terminal_modu.dart';
 
+// Windows HWND(-1) is reserved; older hosts reject it as an unknown window.
+const _yeniTerminal = {
+  'id': '18446744073709551615',
+  'baslik': 'Yeni terminal aç',
+};
+
 /// Uzak ekran oturumu: bağlanır, onayı bekler, kareleri çizer, girdiyi gönderir.
 class OturumSayfasi extends StatefulWidget {
   final Motor motor;
@@ -59,6 +65,8 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
       _terminalListeBekliyor = false;
   List<Map<String, dynamic>> _terminaller = [];
   String? _secilenTerminal;
+  String? _acilacakTerminal;
+  Size _terminalAlani = Size.zero;
   bool _terminalCtrl = false;
   bool _terminalIlkKare = false;
   int _kareNesli = 0;
@@ -116,21 +124,13 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     setState(() => _terminalListeBekliyor = false);
     try {
       final liste = (jsonDecode(metin) as List).cast<Map<String, dynamic>>();
-      if (liste.isEmpty) {
-        _terminalBilgi(
-          'Açık pencere bulunamadı. Bilgisayarda bir uygulama aç.',
-        );
-        return;
-      }
-      setState(() => _terminaller = liste);
+      setState(() => _terminaller = [...liste, _yeniTerminal]);
       final terminaller = liste.where(_isTerminal).toList();
       final pencereler = liste.where((t) => !_isTerminal(t)).toList();
 
       final Map<String, dynamic>? secilen;
-      if (terminaller.length == 1 && pencereler.isEmpty) {
-        secilen = terminaller.single;
-      } else if (terminaller.isEmpty && pencereler.length == 1) {
-        secilen = pencereler.single;
+      if (widget.terminalleBasla && liste.length == 1) {
+        secilen = liste.single;
       } else {
         secilen = await showModalBottomSheet<Map<String, dynamic>>(
           context: context,
@@ -161,16 +161,30 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
         _terminalBekliyor) {
       return;
     }
-    final boyut = MediaQuery.sizeOf(context);
     _tuslariBirak();
     setState(() {
       _terminalBekliyor = true;
       _secilenTerminal = '${secilen['id']}';
     });
+    _acilacakTerminal = _secilenTerminal;
+  }
+
+  void _terminalOlculdu(Size boyut) {
+    final id = _acilacakTerminal;
+    if (!mounted ||
+        !_terminalBekliyor ||
+        !_kontrol ||
+        _yeniden != null ||
+        _asama != _Asama.bagli ||
+        id == null ||
+        boyut.isEmpty)
+      return;
+    _acilacakTerminal = null;
+    _terminalAlani = boyut;
     widget.motor.girdi(
       Girdi(
         'terminal_ac',
-        metin: '${secilen['id']}',
+        metin: id,
         dx: boyut.width.round(),
         dy: boyut.height.round(),
       ),
@@ -500,7 +514,9 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
         setState(() => _p2 = true);
       case 'kare':
         // Desktop frames already in flight must not flash inside terminal mode.
-        if (_terminalIlkKare && o.genislik > o.yukseklik) {
+        if (_terminalIlkKare &&
+            _terminalAlani.height > _terminalAlani.width &&
+            o.genislik > o.yukseklik) {
           widget.motor.kareCizildi();
           break;
         }
@@ -753,6 +769,12 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
   Offset? _normalize(Offset yerel, Size alan) {
     final k = _kare;
     if (k == null) return null;
+    if (_terminal && !alan.isEmpty) {
+      return Offset(
+        (yerel.dx / alan.width).clamp(0, 1),
+        (yerel.dy / alan.height).clamp(0, 1),
+      );
+    }
     // Görüntü alanın ortasına en-boy oranı korunarak yerleşir (BoxFit.contain).
     final olcek = (alan.width / k.width).clamp(0.0, alan.height / k.height);
     final g = k.width * olcek, y = k.height * olcek;
@@ -1291,69 +1313,71 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    if (_terminal && _asama == _Asama.bagli) {
-      return _klavyeOdak(
-        TerminalModu(
-          terminaller: _terminaller,
-          secilenTerminal: _secilenTerminal,
-          terminalSec: _kontrol && _yeniden == null && !_terminalBekliyor
-              ? _terminalSec
-              : null,
-          kare: _kare,
-          ctrl: _terminalCtrl,
-          klavyeAcik: _klavyeAcik,
-          kapat: _terminalKapat,
-          ctrlDegistir: _terminalCtrlDegistir,
-          kopyayiKes: () => _terminalCtrlKisayol('c'),
-          ctrlP: () => _terminalCtrlKisayol('p'),
-          yapistir: _terminalYapistir,
-          gorselGonder: _gonderebilir ? _gorselSec : null,
-          basKonus: (basili) {
-            if (!_kontrol || _yeniden != null) return;
-            _yaziSifirla();
-            _basKonus.dugme(basili);
-          },
-          tus: _ozelTus,
-          konum: _konum,
-          fare: _fareDugmeleri,
-          kaydir: (e) => _gonder([
-            Girdi(
-              'kaydir',
-              dx: e.scrollDelta.dx.sign.toInt(),
-              dy: e.scrollDelta.dy.sign.toInt(),
-            ),
-          ]),
-          klavye: () {
-            setState(() => _klavyeAcik = !_klavyeAcik);
-            if (_klavyeAcik) {
-              _yaziOdak.requestFocus();
-              SystemChannels.textInput.invokeMethod<void>('TextInput.show');
-            } else {
-              _yaziOdak.unfocus();
-              _odak.requestFocus();
-              SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
-            }
-          },
-          yaziAlani: SizedBox(
-            width: 1,
-            height: 1,
-            child: Opacity(
-              opacity: 0,
-              child: TextField(
-                key: const Key('terminal_yazi'),
-                focusNode: _yaziOdak,
-                controller: _yazi,
-                autocorrect: true,
-                enableSuggestions: true,
-                onSubmitted: (_) {
-                  _ozelTus('Enter');
-                  _yaziOdak.requestFocus();
-                },
-              ),
+    if ((_terminal || _terminalBekliyor) && _asama == _Asama.bagli) {
+      final sayfa = TerminalModu(
+        terminaller: _terminaller,
+        secilenTerminal: _secilenTerminal,
+        terminalSec: _kontrol && _yeniden == null && !_terminalBekliyor
+            ? _terminalSec
+            : null,
+        alanOlculdu: _terminalBekliyor ? _terminalOlculdu : null,
+        kare: _terminalBekliyor ? null : _kare,
+        ctrl: _terminalCtrl,
+        klavyeAcik: _klavyeAcik,
+        kapat: _terminalKapat,
+        ctrlDegistir: _terminalCtrlDegistir,
+        kopyayiKes: () => _terminalCtrlKisayol('c'),
+        ctrlP: () => _terminalCtrlKisayol('p'),
+        yapistir: _terminalYapistir,
+        gorselGonder: _gonderebilir ? _gorselSec : null,
+        basKonus: (basili) {
+          if (!_kontrol || _yeniden != null) return;
+          _yaziSifirla();
+          _basKonus.dugme(basili);
+        },
+        tus: _ozelTus,
+        konum: _konum,
+        fare: _fareDugmeleri,
+        kaydir: (e) => _gonder([
+          Girdi(
+            'kaydir',
+            dx: e.scrollDelta.dx.sign.toInt(),
+            dy: e.scrollDelta.dy.sign.toInt(),
+          ),
+        ]),
+        klavye: () {
+          setState(() => _klavyeAcik = !_klavyeAcik);
+          if (_klavyeAcik) {
+            _yaziOdak.requestFocus();
+            SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+          } else {
+            _yaziOdak.unfocus();
+            _odak.requestFocus();
+            SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+          }
+        },
+        yaziAlani: SizedBox(
+          width: 1,
+          height: 1,
+          child: Opacity(
+            opacity: 0,
+            child: TextField(
+              key: const Key('terminal_yazi'),
+              focusNode: _yaziOdak,
+              controller: _yazi,
+              autocorrect: true,
+              enableSuggestions: true,
+              onSubmitted: (_) {
+                _ozelTus('Enter');
+                _yaziOdak.requestFocus();
+              },
             ),
           ),
         ),
       );
+      if (_terminalBekliyor)
+        return IgnorePointer(child: ExcludeFocus(child: sayfa));
+      return _klavyeOdak(sayfa);
     }
     // Dar ekranda (telefon dikey) çip ve düğme yalnız simge: başlık sığsın.
     final dar = MediaQuery.sizeOf(context).width < 520;
@@ -1762,6 +1786,11 @@ class _PencereSecimDiyaloguState extends State<_PencereSecimDiyalogu> {
                     ),
                 ],
               ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.terminal),
+              title: const Text('Yeni terminal aç'),
+              onTap: () => Navigator.pop(context, _yeniTerminal),
             ),
             const Divider(height: 1),
             Expanded(

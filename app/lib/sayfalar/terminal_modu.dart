@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
@@ -9,6 +10,7 @@ class TerminalModu extends StatelessWidget {
   final String? secilenTerminal;
   final ValueChanged<Map<String, dynamic>>? terminalSec;
   final VoidCallback? gorselGonder;
+  final ValueChanged<Size>? alanOlculdu;
   final ui.Image? kare;
   final Widget yaziAlani;
   final bool ctrl;
@@ -26,6 +28,7 @@ class TerminalModu extends StatelessWidget {
     this.secilenTerminal,
     this.terminalSec,
     this.gorselGonder,
+    this.alanOlculdu,
     required this.kare,
     required this.yaziAlani,
     required this.ctrl,
@@ -60,13 +63,14 @@ class TerminalModu extends StatelessWidget {
         child: Text(etiket),
       ),
     );
+    final imeAcik = MediaQuery.viewInsetsOf(context).bottom > 0;
     final sayfa = PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) kapat();
       },
       child: Scaffold(
-        key: const Key('terminal_modu'),
+        key: Key(alanOlculdu == null ? 'terminal_modu' : 'terminal_bekliyor'),
         backgroundColor: Colors.black,
         resizeToAvoidBottomInset: true,
         body: SafeArea(
@@ -107,13 +111,24 @@ class TerminalModu extends StatelessWidget {
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, c) {
+                    final olculdu = alanOlculdu;
+                    if (olculdu != null) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (context.mounted) olculdu(c.biggest);
+                      });
+                    }
                     final k = kare;
                     if (k == null) {
                       return const Center(child: CircularProgressIndicator());
                     }
                     final alan = Size(
                       c.maxWidth,
-                      c.maxWidth * k.height / k.width,
+                      imeAcik || klavyeAcik
+                          ? math.max(
+                              c.maxHeight,
+                              c.maxWidth * k.height / k.width,
+                            )
+                          : c.maxHeight,
                     );
                     // reverse keeps the prompt visible when the software keyboard shrinks
                     // the viewport; the user can scroll back to earlier lines.

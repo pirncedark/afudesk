@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:ui' as ui;
+import 'package:afudesk/sayfalar/terminal_modu.dart';
 import 'package:afudesk/motor.dart';
 import 'package:afudesk/sayfalar/oturum.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +10,49 @@ import 'package:flutter_test/flutter_test.dart';
 import 'sahte_motor.dart';
 
 void main() {
+  testWidgets('kare alanı doldurur ve klavyede son satır görünür kalır', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.reset);
+    final kayit = ui.PictureRecorder();
+    ui.Canvas(kayit);
+    final resim = kayit.endRecording();
+    final kare = resim.toImageSync(300, 510);
+    addTearDown(kare.dispose);
+    addTearDown(resim.dispose);
+    void bos() {}
+    await t.pumpWidget(
+      MaterialApp(
+        home: TerminalModu(
+          kare: kare,
+          yaziAlani: const SizedBox(height: 1),
+          ctrl: false,
+          klavyeAcik: false,
+          kapat: bos,
+          klavye: bos,
+          ctrlDegistir: bos,
+          kopyayiKes: bos,
+          ctrlP: bos,
+          yapistir: bos,
+          tus: (_) {},
+          basKonus: (_) {},
+          konum: (_, _) {},
+          fare: (_) {},
+          kaydir: (_) {},
+        ),
+      ),
+    );
+    final cerceve = find.byKey(const Key('terminal_kare'));
+    final alan = find.byKey(const Key('terminal_kaydirma'));
+    expect(t.getRect(cerceve), t.getRect(alan));
+    t.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await t.pump();
+    expect(t.getBottomLeft(cerceve), t.getBottomLeft(alan));
+    expect(t.getSize(cerceve).height, greaterThan(t.getSize(alan).height));
+  });
+
   testWidgets('Google akisi terminali kodla tekrar baglanmadan acar', (
     t,
   ) async {
@@ -62,6 +107,13 @@ void main() {
     return m;
   }
 
+  Future<void> sec(WidgetTester t, String baslik) async {
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text(baslik).first);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+  }
+
   testWidgets('tek terminal host onayindan sonra ayni oturumda acilir', (
     t,
   ) async {
@@ -75,6 +127,7 @@ void main() {
       ),
     );
     await t.pump();
+    await sec(t, 'Kod projesi');
     expect(m.girdiler.last.tur, 'terminal_ac');
     expect(m.girdiler.last.metin, '42');
     expect(find.byKey(const Key('terminal_modu')), findsNothing);
@@ -106,6 +159,7 @@ void main() {
       ),
     );
     await t.pump();
+    await sec(t, 'Kod');
     m.izleyici.add(IzleyiciOlay('terminal_durum', metin: 'acik'));
     await t.pump();
     await t.pump(const Duration(seconds: 4));
@@ -221,16 +275,17 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('bos liste aciklama gosterir ve pencere acmaz', (t) async {
+  testWidgets('bos listeden yeni terminal acilir', (t) async {
     final m = await baglan(t);
     await t.tap(find.byKey(const Key('oturum_terminal')));
     m.izleyici.add(IzleyiciOlay('terminal_liste', metin: '[]'));
     await t.pump();
-    expect(
-      find.text('Açık pencere bulunamadı. Bilgisayarda bir uygulama aç.'),
-      findsOneWidget,
-    );
-    expect(m.girdiler.where((g) => g.tur == 'terminal_ac'), isEmpty);
+    await sec(t, 'Yeni terminal aç');
+    expect(m.girdiler.last.tur, 'terminal_ac');
+    expect(m.girdiler.last.metin, '18446744073709551615');
+    m.izleyici.add(IzleyiciOlay('terminal_durum', metin: 'acik'));
+    await t.pump();
+    expect(find.byKey(const Key('terminal_modu')), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
   });
 
@@ -244,6 +299,7 @@ void main() {
       ),
     );
     await t.pump();
+    await sec(t, 'Kod');
     await t.pump(const Duration(seconds: 11));
     expect(m.girdiler.last.tur, 'terminal_kapat');
     m.izleyici.add(IzleyiciOlay('terminal_durum', metin: 'acik'));
@@ -284,8 +340,7 @@ void main() {
       expect(find.text('Notlar.txt - Not Defteri'), findsOneWidget);
       expect(find.text('Not Defteri'), findsOneWidget);
 
-      await t.tap(find.text('GitHub - Google Chrome'));
-      await t.pump();
+      await sec(t, 'GitHub - Google Chrome');
       expect(m.girdiler.last.tur, 'terminal_ac');
       expect(m.girdiler.last.metin, '101');
       await t.pumpWidget(const SizedBox.shrink());
@@ -334,10 +389,16 @@ void main() {
         ),
       );
       await t.pump();
+      await sec(t, 'Notlar');
       final ac = m.girdiler.last;
       expect(ac.tur, 'terminal_ac');
       expect(ac.dx, boyut.width.round());
-      expect(ac.dy, boyut.height.round());
+      expect(ac.dy, lessThan(boyut.height.round()));
+      final viewport = find.ancestor(
+        of: find.byType(CircularProgressIndicator).first,
+        matching: find.byType(LayoutBuilder),
+      );
+      expect(ac.dy, t.getSize(viewport.first).height.round());
       m.izleyici.add(IzleyiciOlay('terminal_durum', metin: 'acik'));
       await t.pump();
       expect(
@@ -370,6 +431,7 @@ void main() {
         ),
       );
       await t.pump();
+      await sec(t, 'Kod');
       m.izleyici.add(IzleyiciOlay('terminal_durum', metin: 'acik'));
       await t.pump();
       expect(find.byKey(const Key('terminal_modu')), findsOneWidget);
@@ -436,8 +498,7 @@ void main() {
       expect(find.text('Açık pencereler'), findsOneWidget);
       expect(find.text('VS Code'), findsWidgets);
 
-      await t.tap(find.text('VS Code').first);
-      await t.pump();
+      await sec(t, 'VS Code');
       expect(m.girdiler.last.tur, 'terminal_ac');
       expect(m.girdiler.last.metin, '101');
       await t.pumpWidget(const SizedBox.shrink());
