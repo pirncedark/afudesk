@@ -421,9 +421,36 @@ mod win {
         1
     }
 
+    fn powershell_baslat(baslik: &str) -> Result<()> {
+        use std::{os::windows::ffi::OsStrExt, ptr};
+        use windows_sys::Win32::System::Threading::{
+            CreateProcessW, CREATE_NEW_CONSOLE, PROCESS_INFORMATION, STARTUPINFOW,
+        };
+        let sistem = std::env::var_os("SystemRoot")
+            .ok_or_else(|| anyhow::anyhow!("PowerShell açılamadı. Yeniden dene."))?;
+        let ps = std::path::PathBuf::from(sistem).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let exe: Vec<u16> = ps.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut ad: Vec<u16> = baslik.encode_utf16().chain(Some(0)).collect();
+        let mut komut: Vec<u16> = format!(
+            r#"powershell.exe -NoLogo -NoExit -Command "$Host.UI.RawUI.WindowTitle = '{}'""#, baslik
+        ).encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let mut ayar: STARTUPINFOW = std::mem::zeroed();
+            ayar.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+            ayar.lpTitle = ad.as_mut_ptr();
+            let mut islem: PROCESS_INFORMATION = std::mem::zeroed();
+            // Give the new console its own input/output, even if the host uses pipes.
+            ensure!(CreateProcessW(exe.as_ptr(), komut.as_mut_ptr(), ptr::null(), ptr::null(),
+                0, CREATE_NEW_CONSOLE, ptr::null(), ptr::null(), &ayar, &mut islem) != 0,
+                "PowerShell açılamadı. Yeniden dene.");
+            CloseHandle(islem.hThread);
+            CloseHandle(islem.hProcess);
+        }
+        Ok(())
+    }
+
     pub(super) fn yeni_terminal() -> Result<u64> {
-        use std::{os::windows::process::CommandExt, process::Command, time::{Duration, Instant}};
-        use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
+        use std::{process::Command, time::{Duration, Instant}};
 
         let baslik = format!("AfuDesk-{:032x}", rand::random::<u128>());
         let wt = std::env::var_os("LOCALAPPDATA")
@@ -432,14 +459,7 @@ mod win {
             .args(["-w", "new", "--focus", "new-tab", "--title", &baslik, "--suppressApplicationTitle"])
             .spawn().is_ok());
         if !basladi {
-            let sistem = std::env::var_os("SystemRoot")
-                .ok_or_else(|| anyhow::anyhow!("Terminal açılamadı. Yeniden dene."))?;
-            let ps = std::path::PathBuf::from(sistem).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-            Command::new(ps)
-                .creation_flags(CREATE_NEW_CONSOLE)
-                .args(["-NoLogo", "-NoExit", "-Command",
-                    &format!("$Host.UI.RawUI.WindowTitle = '{}'", baslik)])
-                .spawn().map_err(|_| anyhow::anyhow!("PowerShell açılamadı. Yeniden dene."))?;
+            powershell_baslat(&baslik)?;
         }
         let son = Instant::now() + Duration::from_secs(5);
         loop {
