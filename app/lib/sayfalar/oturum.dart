@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
@@ -72,6 +73,13 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
   int _kareNesli = 0;
   Timer? _terminalSaat;
   bool _terminalBaslangiciIstendi = false;
+  bool _arkaPlanda = false;
+  bool _baglandi = false;
+  bool _arkaPlandaKoptu = false;
+  Uint8List? _sonRgba;
+  int _sonGenislik = 0;
+  int _sonYukseklik = 0;
+  Timer? _donusSaat;
 
   void _terminalIste() {
     if (!_kontrol ||
@@ -242,11 +250,69 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     _odak.requestFocus();
   }
 
-  void _kareyiTemizle() {
+  ui.Image? get _gecerliKare {
+    final k = _kare;
+    if (k == null || k.debugDisposed || k.width <= 0 || k.height <= 0) {
+      return null;
+    }
+    return k;
+  }
+
+  void _kareyiSerbestBirak({
+    bool temizleOnbellek = true,
+    bool yenile = false,
+  }) {
     _kareNesli++;
+    if (temizleOnbellek) {
+      _sonRgba = null;
+      _sonGenislik = 0;
+      _sonYukseklik = 0;
+    }
     final eski = _kare;
     _kare = null;
-    WidgetsBinding.instance.addPostFrameCallback((_) => eski?.dispose());
+    if (yenile && mounted) {
+      setState(() {});
+    }
+    if (eski != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => eski.dispose());
+    }
+  }
+
+  void _kareyiTemizle() => _kareyiSerbestBirak(temizleOnbellek: true);
+
+  void _kareCoz(Uint8List rgba, int genislik, int yukseklik) {
+    if (genislik <= 0 ||
+        yukseklik <= 0 ||
+        rgba.length < genislik * yukseklik * 4) {
+      if (mounted && !_arkaPlanda) widget.motor.kareCizildi();
+      return;
+    }
+    final nesil = _kareNesli;
+    try {
+      ui.decodeImageFromPixels(
+        rgba,
+        genislik,
+        yukseklik,
+        ui.PixelFormat.rgba8888,
+        (img) {
+          if (!mounted || _arkaPlanda || nesil != _kareNesli) {
+            img.dispose();
+            if (mounted && !_arkaPlanda) widget.motor.kareCizildi();
+            return;
+          }
+          _donusSaat?.cancel();
+          final eski = _kare;
+          setState(() => _kare = img);
+          // Eski görüntü bu karede hâlâ çizim katmanında olabilir: kare çizildikten sonra bırak.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            eski?.dispose();
+            widget.motor.kareCizildi();
+          });
+        },
+      );
+    } catch (_) {
+      if (mounted && !_arkaPlanda) widget.motor.kareCizildi();
+    }
   }
 
   void _terminalCtrlDegistir() {
@@ -270,6 +336,54 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     if (veri?.text?.isNotEmpty ?? false) {
       _yaziSifirla();
       _gonder([Girdi('metin', metin: veri!.text!)]);
+    }
+  }
+
+  Future<void> _terminalGorselYapistir() async {
+    if (!_dosyaIzni || _aktarim != null) return;
+    final veri = await Clipboard.getData(Clipboard.kTextPlain);
+    // Önce metin varsa metin yapıştır.
+    if (veri?.text?.isNotEmpty ?? false) {
+      if (!mounted || !_terminal || !_kontrol || _yeniden != null) return;
+      if (_terminalCtrl) _terminalCtrlDegistir();
+      _yaziSifirla();
+      _gonder([Girdi('metin', metin: veri!.text!)]);
+      return;
+    }
+    // Görsel varsa panodaki görseli dosya olarak gönder.
+    final Uint8List? gorsel = await _panoGorselAl();
+    if (gorsel == null || gorsel.isEmpty) return;
+    if (!mounted || !_terminal || !_kontrol || _yeniden != null) return;
+    final gecici = File(
+      '${Directory.systemTemp.path}/afudesk_pano_${DateTime.now().millisecondsSinceEpoch}.png',
+    );
+    try {
+      await gecici.writeAsBytes(gorsel);
+      if (!mounted || !_terminal || !_kontrol || _yeniden != null) return;
+      _gorselAktarimi = true;
+      setState(() => _aktarim = _Aktarim(gecici.uri.pathSegments.last));
+      await widget.motor.dosyaGonder(gecici.path);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _aktarim = null);
+        _gorselAktarimi = false;
+        _terminalBilgi('Görsel gönderilemedi. Yeniden dene.');
+      }
+    } finally {
+      try {
+        if (await gecici.exists()) await gecici.delete();
+      } catch (_) {}
+    }
+  }
+
+  Future<Uint8List?> _panoGorselAl() async {
+    try {
+      final sonuc = await const MethodChannel(
+        'afudesk/pano',
+      ).invokeMethod<Uint8List>('gorselAl');
+      return sonuc;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -376,6 +490,11 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
       SystemChrome.setPreferredOrientations(DeviceOrientation.values);
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     }
+    _baglantiyiBaslat();
+  }
+
+  void _baglantiyiBaslat() {
+    _abonelik?.cancel();
     final akis = widget.baglantiAc != null
         ? widget.baglantiAc!()
         : widget.kayitliKimlik != null
@@ -431,8 +550,29 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     widget.motor.izleyiciKol(durum);
   }
 
+  bool _kaliciHataMi(String m) {
+    final k = m.toLowerCase();
+    return k.contains('kaldırdı') ||
+        k.contains('geçersiz') ||
+        k.contains('sona erdi') ||
+        k.contains('sürümleri uyuşmuyor') ||
+        k.contains('reddedildi') ||
+        k.contains('reddetti') ||
+        k.contains('yanlış');
+  }
+
   void _bitir(String m) {
     if (!mounted) return;
+    if (_arkaPlanda && _baglandi && !_kaliciHataMi(m)) {
+      _arkaPlandaKoptu = true;
+      _tuslariBirak();
+      _terminalKapat(gonder: false);
+      setState(() {
+        _kontrol = false;
+        _yeniden = 'Yeniden bağlanılıyor…';
+      });
+      return;
+    }
     _tuslariBirak();
     _terminalKapat();
     _kontrol = false;
@@ -461,6 +601,9 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
           _terminalKapat();
           _tuslariBirak();
         }
+        _baglandi = true;
+        _arkaPlandaKoptu = false;
+        _donusSaat?.cancel();
         setState(() {
           _yeniden = null;
           _asama = _Asama.bagli;
@@ -520,28 +663,20 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
           widget.motor.kareCizildi();
           break;
         }
+        if (o.genislik <= 0 ||
+            o.yukseklik <= 0 ||
+            o.rgba.length < o.genislik * o.yukseklik * 4) {
+          widget.motor.kareCizildi();
+          break;
+        }
         _terminalIlkKare = false;
-        final nesil = _kareNesli;
-        ui.decodeImageFromPixels(
-          o.rgba,
-          o.genislik,
-          o.yukseklik,
-          ui.PixelFormat.rgba8888,
-          (img) {
-            if (!mounted || nesil != _kareNesli) {
-              img.dispose();
-              if (mounted) widget.motor.kareCizildi();
-              return;
-            }
-            final eski = _kare;
-            setState(() => _kare = img);
-            // Eski görüntü bu karede hâlâ çizim katmanında olabilir: kare çizildikten sonra bırak.
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              eski?.dispose();
-              widget.motor.kareCizildi();
-            });
-          },
-        );
+        _sonRgba = o.rgba;
+        _sonGenislik = o.genislik;
+        _sonYukseklik = o.yukseklik;
+        if (_arkaPlanda) {
+          break;
+        }
+        _kareCoz(o.rgba, o.genislik, o.yukseklik);
       case 'istatistik':
         setState(() {
           _rtt = o.rttMs;
@@ -737,6 +872,8 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _donusSaat?.cancel();
+    _sonRgba = null;
     _paylas.removeListener(_bekleyenGorseliGonder);
     _terminalSaat?.cancel();
     _tuslariBirak();
@@ -767,9 +904,14 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
   // --- girdi ---
 
   Offset? _normalize(Offset yerel, Size alan) {
-    final k = _kare;
-    if (k == null) return null;
-    if (_terminal && !alan.isEmpty) {
+    final k = _gecerliKare;
+    if (k == null ||
+        alan.isEmpty ||
+        !alan.width.isFinite ||
+        !alan.height.isFinite) {
+      return null;
+    }
+    if (_terminal) {
       return Offset(
         (yerel.dx / alan.width).clamp(0, 1),
         (yerel.dy / alan.height).clamp(0, 1),
@@ -778,6 +920,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     // Görüntü alanın ortasına en-boy oranı korunarak yerleşir (BoxFit.contain).
     final olcek = (alan.width / k.width).clamp(0.0, alan.height / k.height);
     final g = k.width * olcek, y = k.height * olcek;
+    if (g <= 0 || y <= 0) return null;
     final sol = (alan.width - g) / 2, ust = (alan.height - y) / 2;
     final nx = (yerel.dx - sol) / g, ny = (yerel.dy - ust) / y;
     if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
@@ -794,10 +937,16 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
 
   /// Dokunmatik: ekran dışına taşan parmak kenara kırpılır.
   Offset? _normalizeKirp(Offset yerel, Size alan) {
-    final k = _kare;
-    if (k == null) return null;
+    final k = _gecerliKare;
+    if (k == null ||
+        alan.isEmpty ||
+        !alan.width.isFinite ||
+        !alan.height.isFinite) {
+      return null;
+    }
     final olcek = (alan.width / k.width).clamp(0.0, alan.height / k.height);
     final g = k.width * olcek, y = k.height * olcek;
+    if (g <= 0 || y <= 0) return null;
     final sol = (alan.width - g) / 2, ust = (alan.height - y) / 2;
     return Offset(
       ((yerel.dx - sol) / g).clamp(0.0, 1.0),
@@ -1019,14 +1168,18 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
               child: LayoutBuilder(
                 builder: (context, c) {
                   final alan = Size(c.maxWidth, c.maxHeight);
-                  final goruntuOlcek = k == null
+                  final gecerliAlan =
+                      !alan.isEmpty &&
+                      alan.width.isFinite &&
+                      alan.height.isFinite;
+                  final goruntuOlcek = k == null || !gecerliAlan
                       ? 1.0
                       : (alan.width / k.width).clamp(
                           0.0,
                           alan.height / k.height,
                         );
-                  final goruntu = k == null
-                      ? (Offset.zero & alan)
+                  final goruntu = k == null || !gecerliAlan
+                      ? (gecerliAlan ? (Offset.zero & alan) : Rect.zero)
                       : Rect.fromCenter(
                           center: Offset(alan.width / 2, alan.height / 2),
                           width: k.width * goruntuOlcek,
@@ -1188,10 +1341,18 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
   }
 
   Offset? _imlecKonumu(Size alan) {
-    final k = _kare, x = _dokunma.imlecX, y = _dokunma.imlecY;
-    if (k == null || x == null || y == null) return null;
+    final k = _gecerliKare, x = _dokunma.imlecX, y = _dokunma.imlecY;
+    if (k == null ||
+        x == null ||
+        y == null ||
+        alan.isEmpty ||
+        !alan.width.isFinite ||
+        !alan.height.isFinite) {
+      return null;
+    }
     final olcek = (alan.width / k.width).clamp(0.0, alan.height / k.height);
     final g = k.width * olcek, yy = k.height * olcek;
+    if (g <= 0 || yy <= 0) return null;
     return _zoom.uygula(
       Offset((alan.width - g) / 2 + x * g, (alan.height - yy) / 2 + y * yy),
     );
@@ -1246,17 +1407,53 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.detached ||
-        state == AppLifecycleState.hidden) {
+    if (state == AppLifecycleState.inactive) {
       _tuslariBirak();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _arkaPlanda = true;
+      _donusSaat?.cancel();
+      _tuslariBirak();
+      _kareyiSerbestBirak(temizleOnbellek: false, yenile: true);
     } else if (state == AppLifecycleState.resumed) {
-      widget.motor.kareCizildi();
-      if (_yeniden != null) {
-        widget.motor.izleyiciYenidenBaglan();
-      } else {
-        widget.motor.izleyiciCanlandir();
+      final arkaPlandaydi = _arkaPlanda;
+      _arkaPlanda = false;
+      if (_asama == _Asama.bitti) return;
+      if (_arkaPlandaKoptu) {
+        _arkaPlandaKoptu = false;
+        _kareyiSerbestBirak(temizleOnbellek: true);
+        setState(() {
+          _asama = _Asama.baglaniyor;
+          _yeniden = null;
+          _kontrol = false;
+        });
+        _baglantiyiBaslat();
+        return;
+      }
+      if (_asama == _Asama.bagli) {
+        if (_gecerliKare == null && _sonRgba != null && !_terminalBekliyor) {
+          _kareCoz(_sonRgba!, _sonGenislik, _sonYukseklik);
+        }
+        widget.motor.kareCizildi();
+        if (_yeniden != null) {
+          widget.motor.izleyiciYenidenBaglan();
+        } else {
+          widget.motor.izleyiciCanlandir();
+        }
+        if (arkaPlandaydi && _gecerliKare == null && _sonRgba == null) {
+          _donusSaat?.cancel();
+          _donusSaat = Timer(const Duration(milliseconds: 1500), () {
+            if (!mounted ||
+                _arkaPlanda ||
+                _asama != _Asama.bagli ||
+                _gecerliKare != null) {
+              return;
+            }
+            widget.motor.kareCizildi();
+            widget.motor.izleyiciYenidenBaglan();
+          });
+        }
       }
     }
   }
@@ -1321,7 +1518,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
             ? _terminalSec
             : null,
         alanOlculdu: _terminalBekliyor ? _terminalOlculdu : null,
-        kare: _terminalBekliyor ? null : _kare,
+        kare: _terminalBekliyor ? null : _gecerliKare,
         ctrl: _terminalCtrl,
         klavyeAcik: _klavyeAcik,
         kapat: _terminalKapat,
@@ -1330,6 +1527,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
         ctrlP: () => _terminalCtrlKisayol('p'),
         yapistir: _terminalYapistir,
         gorselGonder: _gonderebilir ? _gorselSec : null,
+        gorselYapistir: _terminalGorselYapistir,
         basKonus: (basili) {
           if (!_kontrol || _yeniden != null) return;
           _yaziSifirla();
@@ -1433,10 +1631,14 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: Center(
-                child: Text(
-                  _yeniden!,
-                  key: const Key('oturum_yeniden'),
-                  style: const TextStyle(fontSize: 12, color: Renk.tehlike),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: dar ? 110 : 220),
+                  child: Text(
+                    _yeniden!,
+                    key: const Key('oturum_yeniden'),
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12, color: Renk.tehlike),
+                  ),
                 ),
               ),
             )
@@ -1583,7 +1785,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
           ),
         );
       case _Asama.bagli:
-        final k = _kare;
+        final k = _gecerliKare;
         if (widget.motor.dokunmatik) return _dokunmatikEkran(k);
         return Container(
           color: Colors.black,

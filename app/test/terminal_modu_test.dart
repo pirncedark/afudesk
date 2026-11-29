@@ -626,4 +626,113 @@ void main() {
       }
     });
   }
+
+  testWidgets('gorsel yapistir dugmesi dosya izniyle metin yapistirir', (
+    t,
+  ) async {
+    final m = SahteMotor();
+    await t.pumpWidget(MaterialApp(home: OturumSayfasi(motor: m)));
+    m.izleyici.add(IzleyiciOlay('kabul', kontrol: true, dosya: true));
+    await t.pump();
+    await t.tap(find.byKey(const Key('oturum_terminal')));
+    m.izleyici.add(
+      IzleyiciOlay(
+        'terminal_liste',
+        metin: '[{"id":42,"baslik":"Kod","uygulama":"PowerShell"}]',
+      ),
+    );
+    await t.pump();
+    await sec(t, 'Kod');
+    m.izleyici.add(IzleyiciOlay('terminal_durum', metin: 'acik'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 4));
+    m.girdiler.clear();
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('afudesk/pano'),
+      (call) async => null,
+    );
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.getData') {
+          return <String, dynamic>{'text': 'merhaba terminal'};
+        }
+        return null;
+      },
+    );
+    addTearDown(() {
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('afudesk/pano'),
+        null,
+      );
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      );
+    });
+    final dugme = find.byKey(const Key('terminal_gorsel_yapistir'));
+    await t.ensureVisible(dugme);
+    await t.tap(dugme);
+    await t.pump();
+    final metin = m.girdiler.where((g) => g.tur == 'metin');
+    expect(metin.isNotEmpty, true);
+    expect(metin.first.metin, 'merhaba terminal');
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('gorsel yapistir dugmesi panodaki gorseli dosya olarak gonderir', (
+    t,
+  ) async {
+    final m = SahteMotor();
+    await t.pumpWidget(MaterialApp(home: OturumSayfasi(motor: m)));
+    m.izleyici.add(IzleyiciOlay('kabul', kontrol: true, dosya: true));
+    await t.pump();
+    await t.tap(find.byKey(const Key('oturum_terminal')));
+    m.izleyici.add(
+      IzleyiciOlay(
+        'terminal_liste',
+        metin: '[{"id":42,"baslik":"Kod","uygulama":"PowerShell"}]',
+      ),
+    );
+    await t.pump();
+    await sec(t, 'Kod');
+    m.izleyici.add(IzleyiciOlay('terminal_durum', metin: 'acik'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 4));
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('afudesk/pano'),
+      (call) async {
+        if (call.method == 'gorselAl') {
+          return Uint8List.fromList([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+        }
+        return null;
+      },
+    );
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async => null,
+    );
+    addTearDown(() {
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('afudesk/pano'),
+        null,
+      );
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      );
+    });
+    final dugme = find.byKey(const Key('terminal_gorsel_yapistir'));
+    await t.ensureVisible(dugme);
+    await t.tap(dugme);
+    for (var i = 0; i < 50 && m.gonderilenDosyalar.isEmpty; i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await t.pump();
+    }
+    expect(m.gonderilenDosyalar, hasLength(1));
+    expect(m.gonderilenDosyalar.single, endsWith('.png'));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
 }
