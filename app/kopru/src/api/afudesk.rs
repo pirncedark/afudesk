@@ -609,9 +609,7 @@ pub fn izleyici_yeniden_baglan() {
 /// Bağlı host telefon mikrofonunu kabul edebilir mi?
 #[flutter_rust_bridge::frb(sync)]
 pub fn izleyici_ses_destegi() -> bool {
-    IZLEYICI
-        .lock()
-        .unwrap()
+    izleyici_kilidi()
         .as_ref()
         .is_some_and(|iz| iz.ses_destegi())
 }
@@ -619,9 +617,7 @@ pub fn izleyici_ses_destegi() -> bool {
 /// Windows hostta telefon mikrofonu sürücüsü eksik mi?
 #[flutter_rust_bridge::frb(sync)]
 pub fn izleyici_ses_surucu_yok() -> bool {
-    IZLEYICI
-        .lock()
-        .unwrap()
+    izleyici_kilidi()
         .as_ref()
         .is_some_and(|iz| iz.ses_surucu_yok())
 }
@@ -629,9 +625,7 @@ pub fn izleyici_ses_surucu_yok() -> bool {
 /// Whether the connected PC predates phone microphone support.
 #[flutter_rust_bridge::frb(sync)]
 pub fn izleyici_ses_host_eski() -> bool {
-    IZLEYICI
-        .lock()
-        .unwrap()
+    izleyici_kilidi()
         .as_ref()
         .is_some_and(|iz| afudesk_core::izleyici_ses_host_eski(iz))
 }

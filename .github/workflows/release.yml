@@ -78,6 +78,12 @@ jobs:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           KEYSTORE_PAROLA: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
+          # Yayın her zaman aynı anahtarla imzalanmalı; aksi halde Android güncellemeyi
+          # reddeder ve kullanıcı veriyi silmeden kuramaz. Anahtar yoksa yayını durdur.
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PAROLA" ]; then
+            echo "::error::ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD eksik; debug anahtarıyla yayın yapılmaz."
+            exit 1
+          fi
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > afudesk.p12
             printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=afudesk\nkeyPassword=%s\n' \
