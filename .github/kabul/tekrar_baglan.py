@@ -1,0 +1,146 @@
+"""Emülatörde gerçek AfuDesk APK ile: kodla bağlan -> geri çık -> tekrar bağlan (N tur).
+
+Host (sahte_host) her tur için yeni kodu kod.txt dosyasına yazar ve isteği onaylar.
+Başarı ölçütü: her turda host günlüğünde yeni bir BAGLANDI satırı ve ekranda
+"Bağlantı kapandı." yazısı olmaması. Kullanım: tekrar_baglan.py <apk> <etiket> <tur>
+"""
+import os
+import re
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+APK, ETIKET, TUR = sys.argv[1], sys.argv[2], int(sys.argv[3])
+P = "com.afu.afudesk"
+CIKTI = f"kabul/tekrar_{ETIKET}"
+os.makedirs(CIKTI, exist_ok=True)
+
+
+def adb(*a, girdi=None):
+    return subprocess.run(["adb", *a], capture_output=True, text=True, input=girdi).stdout
+
+
+def ekran_agaci():
+    adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+    xml = adb("shell", "cat", "/sdcard/ui.xml")
+    try:
+        return ET.fromstring(xml[xml.index("<?xml"):] if "<?xml" in xml else xml)
+    except Exception:
+        return None
+
+
+def dugumler(agac):
+    for d in agac.iter("node"):
+        yazi = " ".join(filter(None, [d.get("text"), d.get("content-desc"), d.get("hint")]))
+        yield d, yazi
+
+
+def merkez(d):
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", d.get("bounds")))
+    return (x1 + x2) // 2, (y1 + y2) // 2
+
+
+def bekle_ve_dokun(desen, sure=20, sinif=None):
+    bitis = time.time() + sure
+    while time.time() < bitis:
+        agac = ekran_agaci()
+        if agac is not None:
+            for d, yazi in dugumler(agac):
+                if re.search(desen, yazi) and (sinif is None or sinif in d.get("class", "")):
+                    x, y = merkez(d)
+                    adb("shell", "input", "tap", str(x), str(y))
+                    return True
+        time.sleep(1)
+    return False
+
+
+def ekranda(desen):
+    agac = ekran_agaci()
+    return agac is not None and any(re.search(desen, y) for _, y in dugumler(agac))
+
+
+def baglandi_sayisi():
+    try:
+        return open("kabul/host.log", encoding="utf-8").read().count("BAGLANDI")
+    except FileNotFoundError:
+        return 0
+
+
+def kod_al(onceki):
+    bitis = time.time() + 30
+    while time.time() < bitis:
+        try:
+            k = open("kabul/host/kod.txt", encoding="utf-8").read().split()
+            if len(k) == 2 and k != onceki:
+                return k
+        except FileNotFoundError:
+            pass
+        time.sleep(0.5)
+    raise SystemExit("kod.txt gelmedi")
+
+
+def yaz(metin):
+    adb("shell", "input", "text", metin.replace(" ", "%s"))
+
+
+rapor = open(f"{CIKTI}/rapor.txt", "w", encoding="utf-8")
+
+
+def log(s):
+    print(s)
+    rapor.write(s + "\n")
+    rapor.flush()
+
+
+adb("uninstall", P)
+adb("install", APK)
+adb("logcat", "-c")
+adb("shell", "monkey", "-p", P, "-c", "android.intent.category.LAUNCHER", "1")
+time.sleep(8)
+
+basarili, onceki = 0, None
+for tur in range(1, TUR + 1):
+    once = baglandi_sayisi()
+    kod, parola = onceki = kod_al(onceki)
+    if not bekle_ve_dokun(r"Kodla bağlantı"):
+        log(f"tur {tur}: 'Kodla bağlantı' bulunamadı")
+        break
+    time.sleep(2)
+    if not bekle_ve_dokun(r"Bağlantı kodu", sinif="EditText"):
+        log(f"tur {tur}: kod alanı yok")
+        break
+    yaz(kod)
+    bekle_ve_dokun(r"Parola", sinif="EditText")
+    yaz(parola)
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")  # klavyeyi kapat
+    time.sleep(1)
+    bekle_ve_dokun(r"^Bağlan$")
+    # Oturum: host BAGLANDI yazana ya da ekranda hata görünene kadar bekle.
+    bitis, hata = time.time() + 40, None
+    while time.time() < bitis and baglandi_sayisi() == once:
+        if ekranda(r"Bağlantı kapandı|Bağlantı koptu|ulaşılamadı|Hata"):
+            hata = "ekranda hata"
+            break
+        time.sleep(1)
+    time.sleep(4)
+    with open(f"{CIKTI}/tur{tur}.png", "wb") as f:
+        f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True).stdout)
+    kapandi = ekranda(r"Bağlantı kapandı")
+    yeni = baglandi_sayisi() > once
+    ok = yeni and not kapandi and hata is None
+    basarili += ok
+    log(f"tur {tur}: host_baglandi={'evet' if yeni else 'HAYIR'} ekranda_baglanti_kapandi={'EVET' if kapandi else 'hayır'} {hata or ''} -> {'GECTI' if ok else 'KALDI'}")
+    # Geri çık; onay penceresi çıkarsa onayla.
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    time.sleep(2)
+    bekle_ve_dokun(r"^(Kes|Bağlantıyı kes|Evet|Çık)$", sure=3)
+    time.sleep(3)
+    for _ in range(3):
+        if ekranda(r"Kodla bağlantı"):
+            break
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        time.sleep(2)
+
+open(f"{CIKTI}/logcat.txt", "w", encoding="utf-8").write(adb("logcat", "-d"))
+log(f"SONUC {ETIKET}: {basarili}/{TUR}")
