@@ -118,7 +118,34 @@ def kaydet(ad):
 
 
 def yaz(metin):
-    adb("shell", "input", "text", metin.replace(" ", "%s"))
+    # Uzun metin tek seferde kesilebiliyor: 40'ar karakterlik parçalarla yaz.
+    for i in range(0, len(metin), 40):
+        adb("shell", "input", "text", metin[i:i + 40].replace(" ", "%s"))
+        time.sleep(0.3)
+
+
+def alan_metni(sira):
+    agac = ekran_agaci()
+    if agac is None:
+        return ""
+    alanlar = [d for d in agac.iter("node") if "EditText" in d.get("class", "")]
+    return alanlar[sira].get("text", "").replace(chr(10), "") if len(alanlar) > sira else ""
+
+
+def alani_temizle():
+    adb("shell", "input", "keycombination", "113", "29")  # Ctrl+A
+    adb("shell", "input", "keyevent", "67")  # Sil
+
+
+def dogru_yaz(sira, metin, deneme=3):
+    for _ in range(deneme):
+        alan_dokun(sira)
+        alani_temizle()
+        yaz(metin)
+        time.sleep(1)
+        if alan_metni(sira) == metin:
+            return True
+    return False
 
 
 rapor = open(f"{CIKTI}/rapor.txt", "w", encoding="utf-8")
@@ -158,22 +185,14 @@ for tur in range(1, TUR + 1):
     time.sleep(2)
     if tur == 1:
         kaydet("kod_ekrani")
-    if not alan_dokun(0):
-        log(f"tur {tur}: kod alanı yok")
+    if not dogru_yaz(0, kod):
+        log(f"tur {tur}: kod doğru yazılamadı ({len(alan_metni(0))}/{len(kod)})")
+        kaydet(f"kod_yazilamadi_tur{tur}")
         break
-    yaz(kod)
-    time.sleep(1)
-    agac = ekran_agaci()
-    yazilan = ""
-    if agac is not None:
-        alanlar = [d for d in agac.iter("node") if "EditText" in d.get("class", "")]
-        yazilan = alanlar[0].get("text", "") if alanlar else ""
-    log(f"tur {tur}: kod_uzunluk={len(kod)} yazilan_uzunluk={len(yazilan)} ayni={'evet' if yazilan.replace(chr(10),'') == kod else 'HAYIR'}")
-    if not alan_dokun(1):
-        log(f"tur {tur}: parola alanı yok")
+    if not dogru_yaz(1, parola):
+        log(f"tur {tur}: parola doğru yazılamadı")
         break
-    yaz(parola)
-    adb("shell", "input", "keyevent", "KEYCODE_BACK")  # klavyeyi kapat
+    log(f"tur {tur}: kod ve parola doğru yazıldı")
     time.sleep(1)
     if not bekle_ve_dokun(r"Bağlan", sinif="Button"):
         log(f"tur {tur}: Bağlan düğmesi yok")
