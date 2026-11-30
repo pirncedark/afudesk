@@ -1,0 +1,23 @@
+name: Tek test
+
+# Dal üzerinde değişen hata testini hızlıca koşar (yerel Flutter yokken).
+on:
+  push:
+    branches: ["fix/beyaz-ekran-1.10.20"]
+    paths: ["app/lib/**", "app/test/geri_tekrar_baglan_test.dart", ".github/workflows/tek-test.yml"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.44.9
+          channel: stable
+      - name: Test
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter test test/geri_tekrar_baglan_test.dart test/oturum_yasam_dongusu_test.dart test/hesap_test.dart
