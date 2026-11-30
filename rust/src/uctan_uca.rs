@@ -1130,6 +1130,94 @@ async fn kayitli_cihaz_kodsuz_baglanir() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn kapat_tokio_disindan_cagrilinca_panik_yok() {
+    // Uygulama izleyiciyi Flutter köprüsünün kendi iş parçacığından kapatır
+    // (Tokio bağlamı yok). kapat() orada paniklerse köprüdeki IZLEYICI kilidi
+    // zehirlenir ve sonraki her bağlantı "Bağlantı kapandı." ile biter.
+    let (hv, iv) = (gecici_klasor("host_veri"), gecici_klasor("iz_veri"));
+    let fab = Arc::new(SahteFabrika::new(64, 48));
+    let mut h = host::baslat(kayitli_ayar("777888", &hv), fab).await.unwrap();
+    let kayit = eslestir(&mut h, &iv).await;
+    let mut i = izleyici::kayitli_baglan(&kayit.host_kimlik, &iv, "Veli", None)
+        .await
+        .unwrap();
+    olay_bekle(&mut h, |o| matches!(o, HostOlay::Istek { .. })).await;
+    h.komut(HostKomut::Kabul(izinler_kontrollu())).await;
+    iz_bekle(&mut i, |o| matches!(o, IzleyiciOlay::Kare { .. })).await;
+    let sonuc = std::thread::spawn(move || i.kapat()).join();
+    assert!(sonuc.is_ok(), "kapat() Tokio dışında panikledi");
+    olay_bekle(&mut h, |o| matches!(o, HostOlay::Koptu { .. })).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uygulama_gibi_geri_cikip_hemen_tekrar_baglanir() {
+    // Uygulamadaki sıra: sayfa önce olay akışını bırakır (abonelik iptali),
+    // sonra izleyiciyi kapatır; kullanıcı beklemeden yeniden bağlanır.
+    let (hv, iv) = (gecici_klasor("host_veri"), gecici_klasor("iz_veri"));
+    let fab = Arc::new(SahteFabrika::new(64, 48));
+    let mut h = host::baslat(kayitli_ayar("555666", &hv), fab).await.unwrap();
+    let kayit = eslestir(&mut h, &iv).await;
+    for tur in 0..3 {
+        let mut i = izleyici::kayitli_baglan(&kayit.host_kimlik, &iv, "Veli", None)
+            .await
+            .unwrap();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(20), h.olaylar.recv()).await {
+                Ok(Some(HostOlay::Istek { .. })) => break,
+                Ok(Some(_)) => continue,
+                o => panic!("tur {tur}: istek gelmedi: {o:?}"),
+            }
+        }
+        h.komut(HostKomut::Kabul(izinler_kontrollu())).await;
+        match iz_bekle(&mut i, |o| {
+            matches!(o, IzleyiciOlay::Kare { .. } | IzleyiciOlay::Koptu { .. })
+        })
+        .await
+        {
+            IzleyiciOlay::Kare { .. } => {}
+            o => panic!("tur {tur}: kare yerine {o:?}"),
+        }
+        let alici = std::mem::replace(&mut i.olaylar, tokio::sync::mpsc::channel(1).1);
+        drop(alici);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        i.kapat();
+        drop(i);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kapatip_ayni_cihaza_tekrar_baglanir() {
+    // Kullanıcı hatası (30 Kas): oturumdan geri çıkıp aynı cihaza yeniden
+    // bağlanınca her denemede "Bağlantı kapandı." geliyordu.
+    let (hv, iv) = (gecici_klasor("host_veri"), gecici_klasor("iz_veri"));
+    let fab = Arc::new(SahteFabrika::new(64, 48));
+    let mut h = host::baslat(kayitli_ayar("333444", &hv), fab).await.unwrap();
+    let kayit = eslestir(&mut h, &iv).await;
+    for tur in 0..3 {
+        let mut i = izleyici::kayitli_baglan(&kayit.host_kimlik, &iv, "Veli", None)
+            .await
+            .unwrap();
+        olay_bekle(&mut h, |o| matches!(o, HostOlay::Istek { .. })).await;
+        h.komut(HostKomut::Kabul(izinler_kontrollu())).await;
+        match kayitli_sonuc(&mut i).await {
+            IzleyiciOlay::Kabul { .. } => {}
+            o => panic!("tur {tur}: kabul yerine {o:?}"),
+        }
+        match iz_bekle(&mut i, |o| {
+            matches!(o, IzleyiciOlay::Kare { .. } | IzleyiciOlay::Koptu { .. })
+        })
+        .await
+        {
+            IzleyiciOlay::Kare { .. } => {}
+            o => panic!("tur {tur}: kare yerine {o:?}"),
+        }
+        i.kapat();
+        drop(i);
+        olay_bekle(&mut h, |o| matches!(o, HostOlay::Koptu { .. })).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn kayitli_cihaz_onaysiz_baglanamaz() {
     let (hv, iv) = (gecici_klasor("host_veri"), gecici_klasor("iz_veri"));
     let mut h = host::baslat(

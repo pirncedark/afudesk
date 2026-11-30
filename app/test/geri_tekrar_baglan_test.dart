@@ -36,8 +36,6 @@ void main() {
       platformGirisi: (nonce, {bool sessiz = false}) async => {},
       tarayiciAc: (_) async => true,
     );
-    addTearDown(servis.dispose);
-    addTearDown(() async => t.pumpWidget(const SizedBox.shrink()));
     await t.pumpWidget(AfuDeskUygulama(motor: motor, hesapServisi: servis));
     await t.tap(find.text('Google ile giriş yap'));
     await t.pumpAndSettle();
@@ -72,5 +70,8 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byKey(const Key('oturum_kare')), findsNothing, reason: 'tur $tur: geri çıkılmalı');
     }
+    await t.pumpWidget(const SizedBox.shrink());
+    servis.dispose();
+    await t.pump();
   });
 }

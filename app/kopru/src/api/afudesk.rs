@@ -450,7 +450,7 @@ fn izleyici_pompala(sonuc: anyhow::Result<izleyici::Izleyici>, olaylar: StreamSi
     };
     let mut alici = std::mem::replace(&mut iz.olaylar, tokio::sync::mpsc::channel(1).1);
     let iz = Arc::new(iz);
-    *IZLEYICI.lock().unwrap() = Some(iz);
+    *izleyici_kilidi() = Some(iz);
     KARE_SERBEST.store(true, Ordering::SeqCst);
     rt().spawn(async move {
         while let Some(o) = alici.recv().await {
@@ -590,7 +590,7 @@ pub fn kare_cizildi() {
 #[flutter_rust_bridge::frb(sync)]
 pub fn izleyici_canlandir() {
     KARE_SERBEST.store(true, Ordering::SeqCst);
-    if let Some(iz) = IZLEYICI.lock().unwrap().as_ref() {
+    if let Some(iz) = izleyici_kilidi().as_ref() {
         if iz.kapali_mi() {
             iz.yeniden_baglan();
         }
@@ -601,7 +601,7 @@ pub fn izleyici_canlandir() {
 #[flutter_rust_bridge::frb(sync)]
 pub fn izleyici_yeniden_baglan() {
     KARE_SERBEST.store(true, Ordering::SeqCst);
-    if let Some(iz) = IZLEYICI.lock().unwrap().as_ref() {
+    if let Some(iz) = izleyici_kilidi().as_ref() {
         iz.yeniden_baglan();
     }
 }
@@ -637,7 +637,7 @@ pub fn izleyici_ses_host_eski() -> bool {
 }
 
 pub fn izleyici_girdi(g: GirdiOlayi) {
-    let Some(iz) = IZLEYICI.lock().unwrap().clone() else {
+    let Some(iz) = izleyici_kilidi().clone() else {
         return;
     };
     if let Some(komut) = terminal_komutu(&g) {
@@ -782,7 +782,7 @@ pub fn izleyici_kol(
     if !IZLEYICI_KOL_IZNI.load(Ordering::SeqCst) {
         return;
     }
-    let Some(iz) = IZLEYICI.lock().unwrap().clone() else {
+    let Some(iz) = izleyici_kilidi().clone() else {
         return;
     };
     let sira = IZLEYICI_KOL_SIRASI.fetch_add(1, Ordering::SeqCst);
@@ -804,7 +804,7 @@ pub fn izleyici_kol(
 
 /// Dosyayı karşı tarafa gönderir; ilerleme/sonuç izleyici akışına `tur = "dosya"` olarak gelir.
 pub fn izleyici_dosya_gonder(yol: String) {
-    let Some(iz) = IZLEYICI.lock().unwrap().clone() else {
+    let Some(iz) = izleyici_kilidi().clone() else {
         return;
     };
     let _g = rt().enter();
@@ -813,9 +813,17 @@ pub fn izleyici_dosya_gonder(yol: String) {
 }
 
 pub fn izleyici_kapat() {
-    if let Some(iz) = IZLEYICI.lock().unwrap().take() {
+    // Kilidi kapat()'tan önce bırak: kapat() içinde bir hata olsa bile
+    // IZLEYICI zehirlenmesin ve sonraki bağlantılar açılabilsin.
+    let iz = izleyici_kilidi().take();
+    if let Some(iz) = iz {
         iz.kapat();
     }
+}
+
+/// Zehirlenmiş kilit bir önceki hatanın izidir; içeriği yine de geçerlidir.
+fn izleyici_kilidi() -> std::sync::MutexGuard<'static, Option<Arc<izleyici::Izleyici>>> {
+    IZLEYICI.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[flutter_rust_bridge::frb(init)]

@@ -132,6 +132,9 @@ pub struct Izleyici {
     /// Zayıf: oturum bitince olay kanalı kapanabilsin.
     olay: mpsc::WeakSender<IzleyiciOlay>,
     ep: Endpoint,
+    /// Bağlantının kurulduğu Tokio çalışma ortamı. Uygulama kapat()'ı Flutter
+    /// köprüsünün kendi iş parçacığından (Tokio bağlamı olmadan) çağırır.
+    rt: tokio::runtime::Handle,
 }
 
 impl Izleyici {
@@ -186,7 +189,7 @@ impl Izleyici {
         self.kapatildi.store(true, Ordering::SeqCst);
         self.simdiki().close(0u32.into(), b"izleyici");
         let ep = self.ep.clone();
-        tokio::spawn(async move { ep.close().await });
+        self.rt.spawn(async move { ep.close().await });
     }
 
     /// Bağlantıyı bırakıp aynı oturuma yeniden bağlanır (ör. ağ değişti). Host bunu
@@ -231,7 +234,7 @@ impl Izleyici {
     ) -> tokio::task::JoinHandle<Result<Gonderim>> {
         let c = self.simdiki();
         let olay = self.olay.upgrade();
-        tokio::spawn(async move {
+        self.rt.spawn(async move {
             let ad = yol
                 .file_name()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -471,6 +474,7 @@ async fn oturum_ac(
         yeniden_iste,
         olay,
         ep,
+        rt: tokio::runtime::Handle::current(),
     })
 }
 
