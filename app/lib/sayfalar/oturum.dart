@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -67,7 +68,9 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
   List<Map<String, dynamic>> _terminaller = [];
   String? _secilenTerminal;
   String? _acilacakTerminal;
+  Size _terminalAlani = Size.zero;
   bool _terminalCtrl = false;
+  bool _terminalIlkKare = false;
   int _kareNesli = 0;
   Timer? _terminalSaat;
   bool _terminalBaslangiciIstendi = false;
@@ -183,9 +186,11 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
         _yeniden != null ||
         _asama != _Asama.bagli ||
         id == null ||
-        boyut.isEmpty)
+        boyut.isEmpty) {
       return;
+    }
     _acilacakTerminal = null;
+    _terminalAlani = boyut;
     widget.motor.girdi(
       Girdi(
         'terminal_ac',
@@ -207,6 +212,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
       _kareyiTemizle();
       setState(() {
         _terminal = true;
+        _terminalIlkKare = true;
         _terminalBekliyor = false;
       });
       if (widget.motor.dokunmatik) {
@@ -234,6 +240,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     if (degisti) _kareyiTemizle();
     setState(() {
       _terminal = false;
+      _terminalIlkKare = false;
       _terminalBekliyor = false;
       _terminalListeBekliyor = false;
       _klavyeAcik = false;
@@ -247,7 +254,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
 
   ui.Image? get _gecerliKare {
     final k = _kare;
-    if (k == null || k.width <= 0 || k.height <= 0) {
+    if (k == null || (kDebugMode && k.debugDisposed) || k.width <= 0 || k.height <= 0) {
       return null;
     }
     return k;
@@ -651,12 +658,20 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
       case 'kol':
         setState(() => _p2 = true);
       case 'kare':
+        // Desktop frames already in flight must not flash inside terminal mode.
+        if (_terminalIlkKare &&
+            _terminalAlani.height > _terminalAlani.width &&
+            o.genislik > o.yukseklik) {
+          widget.motor.kareCizildi();
+          break;
+        }
         if (o.genislik <= 0 ||
             o.yukseklik <= 0 ||
             o.rgba.length < o.genislik * o.yukseklik * 4) {
           widget.motor.kareCizildi();
           break;
         }
+        _terminalIlkKare = false;
         _sonRgba = o.rgba;
         _sonGenislik = o.genislik;
         _sonYukseklik = o.yukseklik;
@@ -1560,8 +1575,9 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
           ),
         ),
       );
-      if (_terminalBekliyor)
+      if (_terminalBekliyor) {
         return IgnorePointer(child: ExcludeFocus(child: sayfa));
+      }
       return _klavyeOdak(sayfa);
     }
     // Dar ekranda (telefon dikey) çip ve düğme yalnız simge: başlık sığsın.

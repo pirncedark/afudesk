@@ -78,7 +78,7 @@ ThemeData afuTema() {
       ),
     ),
     textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(foregroundColor: Renk.vurgu, minimumSize: const Size(0, 48)),
+      style: TextButton.styleFrom(foregroundColor: Renk.vurgu),
     ),
     progressIndicatorTheme: const ProgressIndicatorThemeData(color: Renk.vurgu),
     switchTheme: SwitchThemeData(
