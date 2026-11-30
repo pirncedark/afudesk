@@ -1,0 +1,101 @@
+name: Ekran testi
+
+# Yayınlanan APK'yı başsız bir Android emülatöründe açar, ekran görüntüsü
+# alır, ekranın beyaz kalıp kalmadığını ve Flutter hatası olup olmadığını denetler.
+on:
+  push:
+    branches: ["fix/beyaz-ekran-1.10.20"]
+    paths: [".github/workflows/ekran-testi.yml"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Denenecek sürüm etiketi (ör. v1.10.20)"
+        required: false
+        default: "v1.10.20"
+
+jobs:
+  ekran:
+    runs-on: ubuntu-latest
+    steps:
+      - name: KVM aç
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: APK indir
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "${{ inputs.tag || 'v1.10.20' }}" -R "${{ github.repository }}" -p AfuDesk-android.apk
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            adb install -r AfuDesk-android.apk
+            adb logcat -c
+            adb shell monkey -p com.afu.afudesk -c android.intent.category.LAUNCHER 1
+            sleep 30
+            adb exec-out screencap -p > acilis.png
+            adb logcat -d > logcat.txt || true
+            adb shell input keyevent KEYCODE_HOME
+            sleep 3
+            adb shell monkey -p com.afu.afudesk -c android.intent.category.LAUNCHER 1
+            sleep 10
+            adb exec-out screencap -p > donus.png
+            adb logcat -d >> logcat.txt || true
+      - name: Denetle
+        run: |
+          python3 - <<'EOF'
+          import struct, zlib, sys
+          def oku(p):
+              d = open(p, 'rb').read()
+              w, h = struct.unpack('>II', d[16:24]); bd, ct = d[24], d[25]
+              raw = b''; i = 8
+              while i < len(d):
+                  n = struct.unpack('>I', d[i:i+4])[0]; t = d[i+4:i+8]
+                  if t == b'IDAT': raw += d[i+8:i+8+n]
+                  i += 12 + n
+              raw = zlib.decompress(raw); bpp = 4 if ct == 6 else 3; st = w * bpp
+              prev = bytearray(st); rows = []; o = 0
+              for _ in range(h):
+                  f = raw[o]; line = bytearray(raw[o+1:o+1+st]); o += 1 + st
+                  for x in range(st):
+                      a = line[x-bpp] if x >= bpp else 0; b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
+                      if f == 1: line[x] = (line[x] + a) & 255
+                      elif f == 2: line[x] = (line[x] + b) & 255
+                      elif f == 3: line[x] = (line[x] + (a + b) // 2) & 255
+                      elif f == 4:
+                          pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2*c)
+                          line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+                  rows.append(line); prev = line
+              return w, h, bpp, rows
+          kotu = False
+          for p in ('acilis.png', 'donus.png'):
+              w, h, bpp, rows = oku(p)
+              top = beyaz = sari = 0
+              for y in range(int(h*0.1), int(h*0.9), 8):
+                  r = rows[y]
+                  for x in range(0, w, 8):
+                      R, G, B = r[x*bpp], r[x*bpp+1], r[x*bpp+2]; top += 1
+                      if R > 235 and G > 235 and B > 235: beyaz += 1
+                      if R > 200 and G > 170 and B < 90: sari += 1
+              bo = beyaz / top
+              print(f"{p}: {w}x{h} beyaz=%{bo*100:.1f} sari=%{sari/top*100:.2f}")
+              if bo > 0.6: kotu = True
+          log = open('logcat.txt', errors='ignore').read()
+          hatalar = [l for l in log.splitlines() if 'flutter' in l.lower() and ('exception' in l.lower() or 'error' in l.lower() or 'StateError' in l)]
+          print('flutter hata satiri:', len(hatalar))
+          for l in hatalar[:15]: print('  ', l[:200])
+          if kotu or hatalar: sys.exit(1)
+          EOF
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ekran-testi
+          path: |
+            acilis.png
+            donus.png
+            logcat.txt
