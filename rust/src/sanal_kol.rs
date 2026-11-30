@@ -125,6 +125,19 @@ impl ViGEmSurucusu {
     }
 }
 
+// Windows dışında ViGEm yok; `yeni()` hep hata verdiği için bu yöntemler çağrılmaz.
+// Yalnız masaüstü fabrikasının Linux'ta derlenebilmesi için.
+#[cfg(not(windows))]
+impl KolSurucusu for ViGEmSurucusu {
+    fn guncelle(&mut self, _d: &KolDurumu) -> Result<()> {
+        anyhow::bail!(SURUCU_UYARISI)
+    }
+    fn titresim_al(&mut self) -> Vec<(u8, u8, u8)> {
+        Vec::new()
+    }
+    fn kaldir(&mut self, _slot: u8) {}
+}
+
 /// Testler için: uygulanan durumları kaydeder; titreşim kuyruğu testten beslenir.
 #[derive(Default)]
 pub struct SahteKolSurucusu {
