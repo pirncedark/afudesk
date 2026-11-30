@@ -80,6 +80,28 @@ def kod_al(onceki):
     raise SystemExit("kod.txt gelmedi")
 
 
+def alan_dokun(sira, sure=20):
+    """Ekrandaki sira'ncı (0'dan) EditText'e dokunur; Flutter alanları etiketsiz olabilir."""
+    bitis = time.time() + sure
+    while time.time() < bitis:
+        agac = ekran_agaci()
+        if agac is not None:
+            alanlar = [d for d in agac.iter("node") if "EditText" in d.get("class", "")]
+            if len(alanlar) > sira:
+                x, y = merkez(alanlar[sira])
+                adb("shell", "input", "tap", str(x), str(y))
+                return True
+        time.sleep(1)
+    return False
+
+
+def kaydet(ad):
+    with open(f"{CIKTI}/{ad}.png", "wb") as f:
+        f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True).stdout)
+    adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+    open(f"{CIKTI}/{ad}.xml", "w", encoding="utf-8").write(adb("shell", "cat", "/sdcard/ui.xml"))
+
+
 def yaz(metin):
     adb("shell", "input", "text", metin.replace(" ", "%s"))
 
@@ -107,11 +129,16 @@ for tur in range(1, TUR + 1):
         log(f"tur {tur}: 'Kodla bağlantı' bulunamadı")
         break
     time.sleep(2)
-    if not bekle_ve_dokun(r"Bağlantı kodu", sinif="EditText"):
+    if tur == 1:
+        kaydet("kod_ekrani")
+    if not alan_dokun(0):
         log(f"tur {tur}: kod alanı yok")
         break
     yaz(kod)
-    bekle_ve_dokun(r"Parola", sinif="EditText")
+    time.sleep(1)
+    if not alan_dokun(1):
+        log(f"tur {tur}: parola alanı yok")
+        break
     yaz(parola)
     adb("shell", "input", "keyevent", "KEYCODE_BACK")  # klavyeyi kapat
     time.sleep(1)
