@@ -1,6 +1,6 @@
 name: Kabul testi
 
-# Stabil sürüm kabul ölçümleri. Gerçek cihaz değildir: Android ölçümleri
+# Stabil sürüm kabul ölçümleri (bellek: sahte hostun girdi kaydı dakikada bir boşaltılır). Gerçek cihaz değildir: Android ölçümleri
 # emülatörde, bağlantı ölçümleri gerçek ağ yığını + sahte ekran kaynağıyla yapılır.
 on:
   push:
