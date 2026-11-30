@@ -55,6 +55,7 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (googleHesap?.onNewIntent(intent) == true) return
         paylasilanGorseliAl(intent)
     }
 
@@ -198,7 +199,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onPause() {
         mikrofonDurdur()
+        googleHesap?.onPause()
         super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        googleHesap?.onResume()
     }
 
     private fun moonlightIntent(): Intent? =
@@ -381,7 +388,6 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        googleHesap?.onActivityResult(requestCode, data)
         if (requestCode == 804) {
             val apk = pendingApk
             pendingApk = null
