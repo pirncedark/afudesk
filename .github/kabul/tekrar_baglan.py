@@ -131,6 +131,10 @@ def log(s):
 
 
 adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
+# Ekran klavyesi uzun kodu otomatik düzeltmeyle bozuyor: tüm IME'leri kapat,
+# metin doğrudan tuş olayı olarak gitsin.
+for ime in adb("shell", "ime", "list", "-s").split():
+    adb("shell", "ime", "disable", ime.strip())
 adb("uninstall", P)
 adb("install", APK)
 adb("logcat", "-c")
@@ -159,6 +163,12 @@ for tur in range(1, TUR + 1):
         break
     yaz(kod)
     time.sleep(1)
+    agac = ekran_agaci()
+    yazilan = ""
+    if agac is not None:
+        alanlar = [d for d in agac.iter("node") if "EditText" in d.get("class", "")]
+        yazilan = alanlar[0].get("text", "") if alanlar else ""
+    log(f"tur {tur}: kod_uzunluk={len(kod)} yazilan_uzunluk={len(yazilan)} ayni={'evet' if yazilan.replace(chr(10),'') == kod else 'HAYIR'}")
     if not alan_dokun(1):
         log(f"tur {tur}: parola alanı yok")
         break
