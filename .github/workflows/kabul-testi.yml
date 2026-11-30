@@ -3,6 +3,9 @@ name: Kabul testi
 # Stabil sürüm kabul ölçümleri. Gerçek cihaz değildir: Android ölçümleri
 # emülatörde, bağlantı ölçümleri gerçek ağ yığını + sahte ekran kaynağıyla yapılır.
 on:
+  push:
+    branches: ["fix/beyaz-ekran-1.10.20"]
+    paths: [".github/workflows/kabul-testi.yml", ".github/kabul/**"]
   workflow_dispatch:
     inputs:
       dakika:
