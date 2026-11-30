@@ -14,6 +14,51 @@ on:
         default: "v1.10.20"
 
 jobs:
+  # Oturum (uzak ekran) dahil tüm ekranları sahte motorla, release gibi
+  # assert'ler kapalı olan profile modda gerçek Windows motorunda çizer.
+  # Karşılaştırma için aynı test bozuk 1.10.19 koduna da koşulur.
+  oturum_profile:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ["fix/beyaz-ekran-1.10.20", "835b198"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+      - name: Test dosyalarını yeni daldan al
+        shell: pwsh
+        run: git checkout origin/fix/beyaz-ekran-1.10.20 -- app/integration_test/ekran_goruntusu_test.dart app/test/sahte_motor.dart app/test_driver/integration_test.dart
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.44.9
+          channel: stable
+      - name: Profile modda oturum ekranları
+        id: drive
+        continue-on-error: ${{ matrix.ref == '835b198' }}
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter drive --profile -d windows --driver=test_driver/integration_test.dart --target=integration_test/ekran_goruntusu_test.dart 2>&1 | Tee-Object drive.log
+          exit $LASTEXITCODE
+      - name: Sonuç
+        shell: pwsh
+        run: |
+          "ref=${{ matrix.ref }} sonuc=${{ steps.drive.outcome }}"
+          Select-String app/drive.log -Pattern 'debugDisposed|StateError|EXCEPTION|All tests passed|Some tests failed' | Select -First 10 | % { $_.Line }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ekranlar-${{ matrix.ref == '835b198' && 'v1.10.19' || 'v1.10.20' }}
+          path: |
+            docs/ekranlar/
+            app/drive.log
+
   ekran:
     runs-on: ubuntu-latest
     steps:
