@@ -815,7 +815,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
         ? '${a.ad} hazırlanıyor…'
         : '${a.ad} — %${(oran * 100).floor()} (${boyutMetni(a.gonderilen)} / ${boyutMetni(a.toplam)})';
     return Material(
-      color: Renk.yuzey,
+      color: Renk.cubuk,
       child: SafeArea(
         top: false,
         child: Padding(
@@ -1039,7 +1039,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
       ),
     );
     return Container(
-      color: Renk.yuzey,
+      color: Renk.cubuk,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       child: Row(
         children: [
