@@ -635,7 +635,13 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('İki parmakla yakınlaştır.')),
+                // Alt çubuğun (klavye, bas-konuş) üstünde dursun, düğmeleri kapatmasın.
+                const SnackBar(
+                  content: Text('İki parmakla yakınlaştır.'),
+                  behavior: SnackBarBehavior.floating,
+                  margin: EdgeInsets.fromLTRB(16, 0, 16, 88),
+                  duration: Duration(seconds: 2),
+                ),
               );
             }
           });
