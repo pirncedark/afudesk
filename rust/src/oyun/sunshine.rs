@@ -17,6 +17,7 @@ use std::{
 #[derive(Debug, Default)]
 pub struct SunshineDurumu {
     pub kurulu: bool,
+    pub yonetim_portu: Option<u16>,
     pub servis_calisiyor: Option<bool>,
     pub surum: Option<String>,
     pub yalniz_yerel: Option<bool>,
@@ -47,7 +48,7 @@ struct Kurulum {
 }
 
 #[cfg(windows)]
-fn kurulum() -> Kurulum {
+fn kurulum() -> Result<Kurulum, String> {
     use std::os::windows::process::CommandExt;
     // No secrets or user input are passed to this inventory process.
     let script = r#"
@@ -62,19 +63,57 @@ $running = $null
 if ($service) { $running = $service.State -eq 'Running' }
 @{exe=$file.FullName;surum=$file.VersionInfo.ProductVersion;servis=$running;gpu=$gpu} | ConvertTo-Json -Compress
 "#;
-    let mut bilgi: Kurulum = std::env::var_os("SystemRoot")
-        .and_then(|root| {
-            std::process::Command::new(
-                PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
-            )
-            .creation_flags(0x08000000)
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .output()
-            .ok()
-        })
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice(&o.stdout).ok())
-        .unwrap_or_default();
+    use std::{io::Read, process::Stdio, time::Instant};
+    const SURE_HATASI: &str = "Sunshine denetimi tamamlanamadı, yeniden dene.";
+    let son = Instant::now() + Duration::from_secs(8);
+    let cocuk = std::env::var_os("SystemRoot").and_then(|root| {
+        std::process::Command::new(
+            PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        )
+        .creation_flags(0x08000000)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+    });
+    let mut bilgi = Kurulum::default();
+    if let Some(mut cocuk) = cocuk {
+        let mut stdout = cocuk.stdout.take().expect("stdout piped");
+        let (gonder, al) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut veri = Vec::new();
+            let bilgi = stdout
+                .read_to_end(&mut veri)
+                .ok()
+                .and_then(|_| serde_json::from_slice::<Kurulum>(&veri).ok());
+            let _ = gonder.send(bilgi);
+        });
+        loop {
+            match cocuk.try_wait() {
+                Ok(Some(durum)) => {
+                    if durum.success() {
+                        bilgi = al
+                            .recv_timeout(son.saturating_duration_since(Instant::now()))
+                            .map_err(|_| SURE_HATASI)?
+                            .unwrap_or_default();
+                    }
+                    break;
+                }
+                Ok(None) if Instant::now() < son => {
+                    std::thread::sleep(
+                        Duration::from_millis(25)
+                            .min(son.saturating_duration_since(Instant::now())),
+                    );
+                }
+                _ => {
+                    let _ = cocuk.kill();
+                    std::thread::spawn(move || cocuk.wait());
+                    return Err(SURE_HATASI.into());
+                }
+            }
+        }
+    }
     if bilgi.exe.is_none() {
         bilgi.exe = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
             .into_iter()
@@ -82,12 +121,12 @@ if ($service) { $running = $service.State -eq 'Running' }
             .map(|p| PathBuf::from(p).join(r"Sunshine\sunshine.exe"))
             .find(|p| p.is_file());
     }
-    bilgi
+    Ok(bilgi)
 }
 
 #[cfg(not(windows))]
-fn kurulum() -> Kurulum {
-    Kurulum::default()
+fn kurulum() -> Result<Kurulum, String> {
+    Ok(Kurulum::default())
 }
 
 fn config_dizini(exe: &Path) -> Option<PathBuf> {
@@ -110,7 +149,7 @@ fn ayar<'a>(metin: &'a str, anahtar: &str) -> Option<&'a str> {
             }
             let raw = raw.trim_start_matches([' ', '\t']);
             if key.trim_matches([' ', '\t']) == anahtar {
-                return Some(raw.split('#').next().unwrap_or_default());
+                return Some(raw.split('#').next().unwrap_or_default().trim());
             }
             if !raw.starts_with('[') {
                 continue;
@@ -137,14 +176,14 @@ pub(super) fn yalniz_yerel(metin: &str) -> bool {
     ayar(metin, "origin_web_ui_allowed") == Some("pc")
 }
 
-pub fn durum() -> SunshineDurumu {
-    let k = kurulum();
-    let yalniz_yerel = k
+pub fn durum() -> Result<SunshineDurumu, String> {
+    let k = kurulum()?;
+    let conf = k
         .exe
         .as_deref()
         .and_then(config_dizini)
-        .and_then(|root| std::fs::read_to_string(root.join("sunshine.conf")).ok())
-        .map(|s| yalniz_yerel(&s));
+        .and_then(|root| std::fs::read_to_string(root.join("sunshine.conf")).ok());
+    let yalniz_yerel = conf.as_deref().map(yalniz_yerel);
     let mut adaylar = Vec::<String>::new();
     for id in &k.gpu {
         if let Some(aile) = encoder_ailesi(id) {
@@ -153,13 +192,14 @@ pub fn durum() -> SunshineDurumu {
             }
         }
     }
-    SunshineDurumu {
+    Ok(SunshineDurumu {
+        yonetim_portu: conf.as_deref().and_then(|s| yonetim_portu(s).ok()),
         kurulu: k.exe.is_some() || k.servis.is_some(),
         servis_calisiyor: k.servis,
         surum: k.surum.filter(|v| !v.trim().is_empty()),
         yalniz_yerel,
         encoder_adaylari: adaylar,
-    }
+    })
 }
 
 /// Sunshine uses a self-signed identity without a localhost SAN. Pin its exact
@@ -225,8 +265,18 @@ const BAGLANTI_HATASI: &str =
 const API_YOK: &str = "Eşleştirme arayüzü bulunamadı, Sunshine’ı güncelleyin.";
 const SERTIFIKA_HATASI: &str = "Sunshine sertifikası doğrulanamadı, yerel kurulumu kontrol edin.";
 
-fn yerel_istemci() -> Result<reqwest::Client, String> {
-    let root = kurulum()
+fn yonetim_portu(metin: &str) -> Result<u16, &'static str> {
+    ayar(metin, "port")
+        .unwrap_or("47989")
+        .parse::<u16>()
+        .ok()
+        .filter(|p| (1029..=65514).contains(p))
+        .map(|p| p + 1)
+        .ok_or("Sunshine bağlantı ayarını kontrol edip yeniden dene.")
+}
+
+fn yerel_istemci() -> Result<(reqwest::Client, u16), String> {
+    let root = kurulum()?
         .exe
         .as_deref()
         .and_then(config_dizini)
@@ -269,6 +319,7 @@ fn yerel_istemci() -> Result<reqwest::Client, String> {
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(YerelSertifika(pin)))
         .with_no_client_auth();
+    let port = yonetim_portu(&metin)?;
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
         .no_proxy()
@@ -277,6 +328,7 @@ fn yerel_istemci() -> Result<reqwest::Client, String> {
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(65))
         .build()
+        .map(|client| (client, port))
         .map_err(|_| BAGLANTI_HATASI.into())
 }
 
@@ -324,11 +376,11 @@ pub async fn pin_eslestir(
     if cihaz_adi.trim().is_empty() || cihaz_adi.len() > 128 {
         return Err("Cihaz için kısa bir ad girin.".into());
     }
-    let client = tokio::task::spawn_blocking(yerel_istemci)
+    let (client, port) = tokio::task::spawn_blocking(yerel_istemci)
         .await
         .map_err(|_| BAGLANTI_HATASI)??;
-    const CSRF: &str = "https://127.0.0.1:47990/api/csrf-token";
-    const PIN: &str = "https://127.0.0.1:47990/api/pin";
+    let csrf = format!("https://127.0.0.1:{port}/api/csrf-token");
+    let pin_url = format!("https://127.0.0.1:{port}/api/pin");
     #[derive(Deserialize)]
     struct Liste {
         pairings: Vec<Bekleyen>,
@@ -341,12 +393,12 @@ pub async fn pin_eslestir(
     struct Sonuc {
         status: bool,
     }
-    let liste: Liste = api_oku(client.get(PIN).basic_auth(kullanici, Some(parola))).await?;
+    let liste: Liste = api_oku(client.get(&pin_url).basic_auth(kullanici, Some(parola))).await?;
     let id = tek_istek(&liste.pairings)?;
-    let token: Token = api_oku(client.get(CSRF).basic_auth(kullanici, Some(parola))).await?;
+    let token: Token = api_oku(client.get(csrf).basic_auth(kullanici, Some(parola))).await?;
     let yanit: Sonuc = api_oku(
         client
-            .post(PIN)
+            .post(pin_url)
             .basic_auth(kullanici, Some(parola))
             .header("X-CSRF-Token", token.csrf_token)
             .json(&serde_json::json!({"pairing_id":id, "pin":pin, "name":cihaz_adi})),
@@ -379,6 +431,15 @@ mod tests {
             ayar("origin_web_ui_allowed = pc\r\n", "origin_web_ui_allowed"),
             Some("pc")
         );
+    }
+
+    #[test]
+    fn yonetim_portu_temel_portu_izler() {
+        assert_eq!(yonetim_portu(""), Ok(47990));
+        assert_eq!(yonetim_portu("port = 51000  # özel"), Ok(51001));
+        assert!(yonetim_portu("port = 65535").is_err());
+        assert!(yonetim_portu("port = abc").is_err());
+        assert!(yalniz_yerel("origin_web_ui_allowed = pc   # yerel"));
     }
 
     #[test]

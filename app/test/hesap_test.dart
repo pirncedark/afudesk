@@ -106,6 +106,25 @@ void main() {
     expect(find.text('Uzaktan bağlı: Ev bilgisayarı'), findsNothing);
   });
 
+  testWidgets('hesap cihazında oyun ve masaüstü düğmeleri seçilen modu açar', (
+    t,
+  ) async {
+    final servis = SahteHesapServisi(
+      cihazlar: [const Cihaz(id: 'ev', ad: 'Ev bilgisayarı', cevrimici: true)],
+    );
+    await ac(t, servis);
+    await t.tap(find.widgetWithText(OutlinedButton, 'Oyun modu'));
+    await t.pumpAndSettle();
+    expect(find.text('Canlı ölçümler'), findsOneWidget);
+    expect(servis.baglantilar, isEmpty);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(FilledButton, 'Masaüstü'));
+    await t.pumpAndSettle();
+    expect(servis.baglantilar.single.id, 'ev');
+    expect(servis.sonTerminalleBasla, isFalse);
+  });
+
   testWidgets('aynı hesap tek dokunuşla PIN ve onay olmadan bağlanır', (
     t,
   ) async {

@@ -81,7 +81,7 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
       final kurulu = _android
           ? await _kanal.invokeMethod<bool>('kurulu')
           : _windows
-          ? (await oyun.oyunDurum()).moonlightKurulu
+          ? await oyun.moonlightKurulu()
           : null;
       if (mounted) {
         setState(() {
@@ -205,11 +205,10 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
         },
       );
 
-  Widget _ayarlar() {
+  Widget _hedefKartlari() {
     final boyut = _cozunurlukler[_profil];
-    return ExpansionTile(
-      title: const Text('Gelişmiş'),
-      childrenPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Align(
           alignment: Alignment.centerLeft,
@@ -236,6 +235,15 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
               ),
           ],
         ),
+      ],
+    );
+  }
+
+  Widget _ayarlar() {
+    return ExpansionTile(
+      title: const Text('Gelişmiş'),
+      childrenPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      children: [
         const SizedBox(height: 12),
         _secim('Çözünürlük', _profil, {
           for (final v in [..._cozunurlukler.keys, 'Özel']) v: v,
@@ -317,6 +325,7 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
                     ),
                   ],
                 ),
+                if (_windows) _hedefKartlari(),
                 if (_ipucu)
                   Padding(
                     padding: const EdgeInsets.only(top: 14),

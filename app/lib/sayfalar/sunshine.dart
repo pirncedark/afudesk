@@ -178,7 +178,9 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
                       title: const Text('Gelişmiş'),
                       children: [
                         ListTile(
-                          title: const Text('Algılanan donanım'),
+                          title: const Text(
+                            'Ekran kartı üreticisine göre olası kodlayıcı',
+                          ),
                           subtitle: Text(bilgi.kodlayicilar.join(', ')),
                         ),
                       ],
@@ -188,8 +190,11 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
                       'Eşleştirmek için Sunshine ayarlarında yönetim erişimini yalnız bu bilgisayarla sınırla.',
                     ),
                     FilledButton(
-                      onPressed: () =>
-                          _sayfaAc('https://localhost:47990/config'),
+                      onPressed: bilgi.yonetimPortu == null
+                          ? null
+                          : () => _sayfaAc(
+                              'https://localhost:${bilgi.yonetimPortu}/config',
+                            ),
                       child: const Text('Sunshine ayarlarını aç'),
                     ),
                   ],

@@ -6,22 +6,28 @@ use std::net::SocketAddr;
 pub struct OyunBilgi {
     pub moonlight_kurulu: bool,
     pub sunshine_kurulu: bool,
+    pub yonetim_portu: Option<u16>,
     pub sunshine_yerel: bool,
     pub sunshine_surum: Option<String>,
     pub servis_calisiyor: Option<bool>,
     pub kodlayicilar: Vec<String>,
 }
 
-pub fn oyun_durum() -> OyunBilgi {
-    let durum = sunshine::durum();
-    OyunBilgi {
-        moonlight_kurulu: moonlight::moonlight_bul().is_ok(),
+pub fn moonlight_kurulu() -> bool {
+    moonlight::moonlight_bul().is_ok()
+}
+
+pub fn oyun_durum() -> anyhow::Result<OyunBilgi> {
+    let durum = sunshine::durum().map_err(anyhow::Error::msg)?;
+    Ok(OyunBilgi {
+        moonlight_kurulu: moonlight_kurulu(),
         sunshine_kurulu: durum.kurulu,
+        yonetim_portu: durum.yonetim_portu,
         sunshine_yerel: durum.yalniz_yerel == Some(true),
         sunshine_surum: durum.surum,
         servis_calisiyor: durum.servis_calisiyor,
         kodlayicilar: durum.encoder_adaylari,
-    }
+    })
 }
 
 fn akis_adresi(adresler: &[String]) -> Option<String> {
@@ -64,7 +70,14 @@ fn baslat(argumanlar: &[String]) -> Option<String> {
         let mut cocuk = komut
             .spawn()
             .map_err(|_| "Moonlight açılamadı, kurulumu kontrol et.")?;
-        afudesk::rt().spawn_blocking(move || cocuk.wait());
+        let bekleme = afudesk::rt().spawn_blocking(move || cocuk.wait());
+        afudesk::rt().block_on(async {
+            match tokio::time::timeout(std::time::Duration::from_secs(10), bekleme).await {
+                Ok(Ok(Ok(durum))) if durum.success() => Ok(()),
+                Ok(_) => Err("Moonlight hemen kapandı, bilgisayarla eşleştirmeyi kontrol et."),
+                Err(_) => Ok(()),
+            }
+        })?;
         Ok::<(), &str>(())
     })();
     sonuc.err().map(str::to_owned)

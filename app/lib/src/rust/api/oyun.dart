@@ -4,11 +4,13 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../frb_generated.dart';
-
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `akis_adresi`, `baslat`, `hedef_adresi`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`
+
+Future<bool> moonlightKurulu() =>
+    RustLib.instance.api.crateApiOyunMoonlightKurulu();
 
 Future<OyunBilgi> oyunDurum() => RustLib.instance.api.crateApiOyunOyunDurum();
 
@@ -48,6 +50,7 @@ Future<String?> sunshinePin({
 class OyunBilgi {
   final bool moonlightKurulu;
   final bool sunshineKurulu;
+  final int? yonetimPortu;
   final bool sunshineYerel;
   final String? sunshineSurum;
   final bool? servisCalisiyor;
@@ -56,6 +59,7 @@ class OyunBilgi {
   const OyunBilgi({
     required this.moonlightKurulu,
     required this.sunshineKurulu,
+    this.yonetimPortu,
     required this.sunshineYerel,
     this.sunshineSurum,
     this.servisCalisiyor,
@@ -66,6 +70,7 @@ class OyunBilgi {
   int get hashCode =>
       moonlightKurulu.hashCode ^
       sunshineKurulu.hashCode ^
+      yonetimPortu.hashCode ^
       sunshineYerel.hashCode ^
       sunshineSurum.hashCode ^
       servisCalisiyor.hashCode ^
@@ -78,6 +83,7 @@ class OyunBilgi {
           runtimeType == other.runtimeType &&
           moonlightKurulu == other.moonlightKurulu &&
           sunshineKurulu == other.sunshineKurulu &&
+          yonetimPortu == other.yonetimPortu &&
           sunshineYerel == other.sunshineYerel &&
           sunshineSurum == other.sunshineSurum &&
           servisCalisiyor == other.servisCalisiyor &&

@@ -12,6 +12,9 @@ import 'sahte_motor.dart';
 class _OyunKoprusu implements RustLibApi {
   String? baslayan;
   @override
+  Future<bool> crateApiOyunMoonlightKurulu() async => true;
+
+  @override
   Future<OyunBilgi> crateApiOyunOyunDurum() async => const OyunBilgi(
     moonlightKurulu: true,
     sunshineKurulu: false,
@@ -84,6 +87,11 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
+      expect(find.text('1920×1080'), findsOneWidget);
+      expect(
+        t.getBottomLeft(find.text('1920×1080')).dy,
+        lessThan(t.getTopLeft(find.text('Başlat')).dy),
+      );
       await t.tap(find.text('Gelişmiş'));
       await t.pumpAndSettle();
       await t.tap(find.text('Bitrate değerini seç'));
@@ -101,27 +109,47 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
-  testWidgets('Android kurulu Moonlight uygulamasını açar', (t) async {
-    const kanal = MethodChannel('afudesk/oyun');
-    final metotlar = <String>[];
-    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(kanal, (c) async {
-      metotlar.add(c.method);
-      return true;
-    });
-    addTearDown(
-      () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        kanal,
-        null,
-      ),
-    );
-    await t.pumpWidget(
-      const MaterialApp(
-        home: OyunModuSayfasi(hedef: 'ev', ad: 'Ev', cevrimici: true),
-      ),
-    );
-    await t.pumpAndSettle();
-    await t.tap(find.text('Başlat'));
-    await t.pump();
-    expect(metotlar, ['kurulu', 'baslat']);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  testWidgets(
+    'Sunshine düğmesi yerel kurulum ekranını açar',
+    (t) async {
+      await t.pumpWidget(
+        const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
+      );
+      await t.tap(find.byTooltip('Bu bilgisayarda Sunshine'));
+      await t.pumpAndSettle();
+      expect(find.text('Sunshine indir'), findsOneWidget);
+      expect(find.text('Eşleştir'), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Android kurulu Moonlight uygulamasını açar',
+    (t) async {
+      const kanal = MethodChannel('afudesk/oyun');
+      final metotlar = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(kanal, (
+        c,
+      ) async {
+        metotlar.add(c.method);
+        return true;
+      });
+      addTearDown(
+        () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          kanal,
+          null,
+        ),
+      );
+      await t.pumpWidget(
+        const MaterialApp(
+          home: OyunModuSayfasi(hedef: 'ev', ad: 'Ev', cevrimici: true),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('Başlat'));
+      await t.pump();
+      expect(metotlar, ['kurulu', 'baslat']);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 }

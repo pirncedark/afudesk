@@ -198,32 +198,10 @@ pub fn varsayilan_moonlight_yollari() -> Vec<PathBuf> {
     yollar
 }
 
-pub fn moonlight_bul_yollarla(
-    aday_yollar: &[PathBuf],
-    path_env: Option<&OsStr>,
-) -> Result<PathBuf, OyunHata> {
+pub fn moonlight_bul_yollarla(aday_yollar: &[PathBuf]) -> Result<PathBuf, OyunHata> {
     for yol in aday_yollar {
         if yol.is_file() {
             return Ok(yol.clone());
-        }
-    }
-
-    if let Some(path_degeri) = path_env {
-        #[cfg(windows)]
-        const ADAY_ADLAR: &[&str] = &["Moonlight.exe", "moonlight.exe", "moonlight-qt.exe"];
-        #[cfg(not(windows))]
-        const ADAY_ADLAR: &[&str] = &["moonlight", "moonlight-qt"];
-
-        for klasor in std::env::split_paths(path_degeri) {
-            if klasor.as_os_str().is_empty() {
-                continue;
-            }
-            for ad in ADAY_ADLAR {
-                let aday = klasor.join(ad);
-                if aday.is_file() {
-                    return Ok(aday);
-                }
-            }
         }
     }
 
@@ -234,8 +212,7 @@ pub fn moonlight_bul_yollarla(
 
 pub fn moonlight_bul() -> Result<PathBuf, OyunHata> {
     let adaylar = varsayilan_moonlight_yollari();
-    let path_env = std::env::var_os("PATH");
-    moonlight_bul_yollarla(&adaylar, path_env.as_deref())
+    moonlight_bul_yollarla(&adaylar)
 }
 
 pub fn list_argumanlari(host: &str) -> Result<Vec<String>, OyunHata> {
@@ -259,6 +236,7 @@ pub fn quit_argumanlari(host: &str) -> Result<Vec<String>, OyunHata> {
     Ok(vec!["quit".to_string(), host.to_string()])
 }
 
+/// Moonlight Qt CLI: https://github.com/moonlight-stream/moonlight-qt/blob/master/app/cli/commandlineparser.cpp
 pub fn stream_argumanlari(
     host: &str,
     uygulama: &str,
@@ -760,7 +738,7 @@ fn test_headless_127_0_0_1_surec_baslat_ve_sonlandir() {
 #[cfg(test)]
 #[test]
 fn test_moonlight_eksik_resmi_link_doner() {
-    let sonuc = moonlight_bul_yollarla(&[], None);
+    let sonuc = moonlight_bul_yollarla(&[]);
     assert_eq!(
         sonuc,
         Err(OyunHata::MoonlightEksik {
@@ -775,7 +753,8 @@ fn test_moonlight_eksik_resmi_link_doner() {
     };
     let sahte_yol = gecici.path().join("Moonlight.exe");
     std::fs::write(&sahte_yol, b"").unwrap();
-    let bulunan = moonlight_bul_yollarla(&[sahte_yol.clone()], None).expect("aday yolda bulunmali");
+    let bulunan =
+        moonlight_bul_yollarla(std::slice::from_ref(&sahte_yol)).expect("aday yolda bulunmali");
     assert_eq!(bulunan, sahte_yol);
 }
 
