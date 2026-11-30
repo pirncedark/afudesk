@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -254,7 +253,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
 
   ui.Image? get _gecerliKare {
     final k = _kare;
-    if (k == null || (kDebugMode && k.debugDisposed) || k.width <= 0 || k.height <= 0) {
+    if (k == null || !goruntuCanli(k) || k.width <= 0 || k.height <= 0) {
       return null;
     }
     return k;

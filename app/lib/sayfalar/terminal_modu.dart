@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
@@ -138,7 +137,7 @@ class TerminalModu extends StatelessWidget {
                     }
                     final k = kare;
                     if (k == null ||
-                        (kDebugMode && k.debugDisposed) ||
+                        !goruntuCanli(k) ||
                         k.width <= 0 ||
                         k.height <= 0) {
                       return const Center(child: CircularProgressIndicator());
@@ -333,4 +332,16 @@ class _BasKonusDugmesiState extends State<_BasKonusDugmesi> {
       ),
     ),
   );
+}
+
+/// Görüntü çizilebilir mi? `debugDisposed` yalnız debug derlemede çalışır,
+/// release'te hata fırlatır (1.10.19 beyaz ekranı). Bırakılmış görüntüde
+/// `clone()` her modda hata verir; ucuz bir tutamaç kopyasıyla denetlenir.
+bool goruntuCanli(ui.Image k) {
+  try {
+    k.clone().dispose();
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
