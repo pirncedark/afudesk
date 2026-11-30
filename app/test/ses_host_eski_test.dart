@@ -20,6 +20,11 @@ void main() {
       ),
     );
     await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    // 1.10.18'den beri terminal listeden seçilerek açılır.
+    await t.tap(find.text('Kod').first);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
     motor.izleyici.add(IzleyiciOlay('terminal_durum', metin: 'acik'));
     await t.pump();
     await t.pump(const Duration(seconds: 4));

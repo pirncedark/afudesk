@@ -16,10 +16,17 @@ Future<void> _kareBekle(
   WidgetTester t,
   SahteMotor m, {
   Key anahtar = const Key('oturum_kare'),
+  int genislik = 200,
+  int yukseklik = 100,
 }) async {
   await t.runAsync(() async {
     m.izleyici.add(
-      IzleyiciOlay('kare', genislik: 200, yukseklik: 100, rgba: _gri(200, 100)),
+      IzleyiciOlay(
+        'kare',
+        genislik: genislik,
+        yukseklik: yukseklik,
+        rgba: _gri(genislik, yukseklik),
+      ),
     );
   });
   await _bekleAnahtar(t, anahtar);
@@ -156,7 +163,13 @@ void main() {
     m.izleyici.add(IzleyiciOlay('terminal_durum', metin: 'acik'));
     await t.pump();
 
-    await _kareBekle(t, m, anahtar: const Key('terminal_kare'));
+    await _kareBekle(
+      t,
+      m,
+      anahtar: const Key('terminal_kare'),
+      genislik: 100,
+      yukseklik: 200,
+    );
     expect(find.byKey(const Key('terminal_modu')), findsOneWidget);
     expect(find.byKey(const Key('terminal_kare')), findsOneWidget);
 

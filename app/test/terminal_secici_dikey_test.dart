@@ -41,7 +41,9 @@ void main() {
         expect(m.girdiler.last.tur, 'terminal_ac');
         expect(m.girdiler.last.metin, '2');
         expect(m.girdiler.last.dx, 390);
-        expect(m.girdiler.last.dy, 844);
+        // 1.10.18: PC terminali ekranın tamamına değil, ölçülen terminal
+        // alanına (seçici ve alt çubuk hariç) sığdırılır.
+        expect(m.girdiler.last.dy, inExclusiveRange(600, 844));
       }
       expect(m.cagrilar.where((c) => c == 'baglan'), hasLength(1));
       await t.pumpWidget(const SizedBox.shrink());
