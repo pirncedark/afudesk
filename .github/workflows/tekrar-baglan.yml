@@ -25,6 +25,10 @@ jobs:
         with:
           flutter-version: 3.44.9
           channel: stable
+      - name: Linux sistem kütüphaneleri
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libclang-dev libwayland-dev libxkbcommon-dev libpipewire-0.3-dev libspa-0.2-dev libgbm-dev libdrm-dev libudev-dev libegl-dev libdbus-1-dev libasound2-dev libx11-dev libxcb1-dev libxrandr-dev libxtst-dev
       - name: Sahte host derle ve başlat
         run: |
           cd rust && cargo build --release --example sahte_host
