@@ -70,8 +70,10 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: |
-            python3 .github/kabul/tekrar_baglan.py eski.apk v1.10.22 3 || true
             python3 .github/kabul/tekrar_baglan.py yeni.apk yeni 3 || true
+            adb uninstall com.afu.afudesk || true
+            sleep 90
+            python3 .github/kabul/tekrar_baglan.py eski.apk v1.10.22 3 || true
       - name: Sonuç
         if: always()
         run: |

@@ -83,7 +83,7 @@ def baglandi_sayisi():
 
 
 def kod_al(onceki):
-    bitis = time.time() + 30
+    bitis = time.time() + 120
     while time.time() < bitis:
         try:
             k = open("kabul/host/kod.txt", encoding="utf-8").read().split()
@@ -158,6 +158,7 @@ def log(s):
 
 
 adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
+adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
 # Ekran klavyesi uzun kodu otomatik düzeltmeyle bozuyor: tüm IME'leri kapat,
 # metin doğrudan tuş olayı olarak gitsin.
 for ime in adb("shell", "ime", "list", "-s").split():
@@ -214,6 +215,7 @@ for tur in range(1, TUR + 1):
     basarili += ok
     log(f"tur {tur}: host_baglandi={'evet' if yeni else 'HAYIR'} ekranda_baglanti_kapandi={'EVET' if kapandi else 'hayır'} {hata or ''} -> {'GECTI' if ok else 'KALDI'}")
     # Geri çık; onay penceresi çıkarsa onayla.
+    bekle_ve_dokun(r"^Got it$", sure=2)
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     time.sleep(2)
     bekle_ve_dokun(r"^(Kes|Bağlantıyı kes|Evet|Çık)$", sure=3)
@@ -223,6 +225,7 @@ for tur in range(1, TUR + 1):
             break
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
         time.sleep(2)
+    kaydet(f"cikis_tur{tur}")
 
 open(f"{CIKTI}/logcat.txt", "w", encoding="utf-8").write(adb("logcat", "-d"))
 log(f"SONUC {ETIKET}: {basarili}/{TUR}")
