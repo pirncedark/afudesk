@@ -11,12 +11,14 @@ val anahtarDosyasi = rootProject.file("key.properties")
 val anahtar = Properties().apply { if (anahtarDosyasi.exists()) anahtarDosyasi.inputStream().use { load(it) } }
 
 // Public OAuth identifier, supplied locally or by CI; never a token/secret.
+val defaultGoogleAndroidClientId =
+    "319814222024-kn349dk2ef91e3t7odpgkp6c99khkfo6.apps.googleusercontent.com"
 val googleWebClientId = providers.gradleProperty("AFUDESK_GOOGLE_WEB_CLIENT_ID")
     .orElse(providers.environmentVariable("AFUDESK_GOOGLE_WEB_CLIENT_ID"))
     .orElse("")
 val googleAndroidClientId = providers.gradleProperty("AFUDESK_GOOGLE_ANDROID_CLIENT_ID")
     .orElse(providers.environmentVariable("AFUDESK_GOOGLE_ANDROID_CLIENT_ID"))
-    .orElse("")
+    .orElse(defaultGoogleAndroidClientId)
 
 android {
     buildFeatures { buildConfig = true; resValues = true }
@@ -40,15 +42,11 @@ android {
         val googleId = googleWebClientId.get()
         require(googleId.isEmpty() || googleId.matches(Regex("[A-Za-z0-9._-]+\\.apps\\.googleusercontent\\.com")))
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleId\"")
-        val googleAndroidId = googleAndroidClientId.get()
-        require(googleAndroidId.isEmpty() || googleAndroidId.matches(Regex("[A-Za-z0-9._-]+\\.apps\\.googleusercontent\\.com")))
+        val googleAndroidId = googleAndroidClientId.get().trim().ifEmpty { defaultGoogleAndroidClientId }
+        require(googleAndroidId.matches(Regex("[A-Za-z0-9._-]+\\.apps\\.googleusercontent\\.com")))
         buildConfigField("String", "GOOGLE_ANDROID_CLIENT_ID", "\"$googleAndroidId\"")
-        val oauthClientId = googleAndroidId.ifEmpty { googleId }
-        val oauthScheme = if (oauthClientId.endsWith(".apps.googleusercontent.com")) {
-            "com.googleusercontent.apps." + oauthClientId.removeSuffix(".apps.googleusercontent.com")
-        } else {
-            "com.afu.afudesk.oauth"
-        }
+        val oauthScheme =
+            "com.googleusercontent.apps." + googleAndroidId.removeSuffix(".apps.googleusercontent.com")
         manifestPlaceholders["afudeskOauthScheme"] = oauthScheme
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION

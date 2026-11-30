@@ -101,7 +101,7 @@ impl KaliciOturum {
             serde_json::from_value(v["istemciler"].clone()).context("G9")?;
         ensure!(
             !istemciler.is_empty()
-                && istemciler.len() <= 2
+                && istemciler.len() <= 3
                 && istemciler.contains(&client_id)
                 && istemciler
                     .iter()
@@ -182,13 +182,21 @@ fn web_istemci<'a>(ayarlar: &'a Value, derlenen: Option<&'a str>) -> Option<&'a 
         .or(derlenen)
 }
 
-fn istemciler(desktop: Option<&str>, web: Option<&str>) -> Vec<String> {
-    [desktop, web]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect()
+fn android_istemci<'a>(ayarlar: &'a Value, derlenen: Option<&'a str>) -> Option<&'a str> {
+    ayarlar["androidClientId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .or(derlenen)
+}
+
+fn istemciler(desktop: Option<&str>, web: Option<&str>, android: Option<&str>) -> Vec<String> {
+    let mut sonuc = Vec::new();
+    for id in [desktop, web, android].into_iter().flatten() {
+        if !id.is_empty() && !sonuc.iter().any(|mevcut| mevcut == id) {
+            sonuc.push(id.to_owned());
+        }
+    }
+    sonuc
 }
 fn cihaz() -> Result<CihazKaydi> {
     let v = afudesk::veri().ok_or_else(|| anyhow!("Cihaz kaydedilemedi, yeniden dene."))?;
@@ -243,6 +251,9 @@ fn adresleri_yenile(k: &mut CihazKaydi) {
 
 // Emit only fixed stage/rule names; never copy arbitrary error-chain text.
 fn guvenli_islem_hatasi(e: anyhow::Error) -> anyhow::Error {
+    if e.chain().any(|cause| cause.to_string() == "android_sessiz") {
+        return anyhow!("android_sessiz");
+    }
     let iptal = e.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<afudesk_core::google_oauth::YenilemeHatasi>(),
@@ -343,7 +354,12 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
             // Same trusted BuildConfig value used by Credential Manager. This
             // also works when Gradle is invoked with -P instead of an env var.
             let web = web_istemci(&ayarlar, option_env!("AFUDESK_GOOGLE_WEB_CLIENT_ID"));
-            let kabul_edilen = istemciler(desktop, web);
+            let android = if cfg!(target_os = "android") {
+                android_istemci(&ayarlar, option_env!("AFUDESK_GOOGLE_ANDROID_CLIENT_ID"))
+            } else {
+                None
+            };
+            let kabul_edilen = istemciler(desktop, web, android);
             let secret = if cfg!(target_os = "android") {
                 None
             } else {
@@ -351,7 +367,7 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
             };
             let k = cihaz()?;
             if cfg!(target_os = "android") {
-                let id = web.ok_or_else(|| anyhow!("G2"))?;
+                let id = android.or(web).ok_or_else(|| anyhow!("G2"))?;
                 let g = Giris::yeni(id, 1, &k.host, &k.izleyici).context("G2")?;
                 let nonce = g.nonce().to_owned();
                 *BEKLEYEN.lock().unwrap() = Some((Bekleyen::Android(g), kabul_edilen));
@@ -378,6 +394,7 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
                 .take()
                 .ok_or_else(|| anyhow!("no transaction"))?;
             let kalici;
+            let mut yenilenme_kimligi: Option<(String, String)> = None;
             let (id, access) = match pending {
                 Bekleyen::Masaustu(g, secret) => {
                     let token = g.kod_bekle().await?.oturum(Some(&secret)).await?;
@@ -397,36 +414,64 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
                 Bekleyen::Android(g) => {
                     let v: Value = serde_json::from_str(veri)?;
                     let id = v["idToken"].as_str().ok_or_else(|| anyhow!("id"))?;
-                    let d = afudesk_core::google::Dogrulayici::google_dan(kabul_edilen.clone())
-                        .await
-                        .context("G5")?;
-                    let identity = d.dogrula(id, afudesk_core::kod::simdi()).context("G4")?;
-                    if identity.nonce() != g.nonce() {
-                        return Err(
-                            anyhow!(afudesk_core::google::DogrulamaHatasi::NONCE).context("G4")
-                        );
+                    let access = v["accessToken"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("access"))?
+                        .to_owned();
+                    if v["yenilenmis"].as_bool() == Some(true) {
+                        let kayitli = KALICI
+                            .lock()
+                            .unwrap()
+                            .clone()
+                            .filter(|k| k.refresh_token == "android")
+                            .ok_or_else(|| anyhow!("G6"))?;
+                        yenilenme_kimligi = Some((kayitli.sub.clone(), kayitli.nonce.clone()));
+                        kalici = Some(KaliciOturum {
+                            client_id: kabul_edilen
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| "android".into()),
+                            refresh_token: "android".into(),
+                            sub: kayitli.sub,
+                            nonce: kayitli.nonce,
+                            istemciler: kabul_edilen.clone(),
+                        });
+                    } else {
+                        let d = afudesk_core::google::Dogrulayici::google_dan(kabul_edilen.clone())
+                            .await
+                            .context("G5")?;
+                        let identity = d.dogrula(id, afudesk_core::kod::simdi()).context("G4")?;
+                        if identity.nonce() != g.nonce() {
+                            return Err(
+                                anyhow!(afudesk_core::google::DogrulamaHatasi::NONCE)
+                                    .context("G4"),
+                            );
+                        }
+                        kalici = Some(KaliciOturum {
+                            client_id: kabul_edilen
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| "android".into()),
+                            refresh_token: "android".into(),
+                            sub: identity.sub().into(),
+                            nonce: identity.nonce().into(),
+                            istemciler: kabul_edilen.clone(),
+                        });
                     }
-                    kalici = Some(KaliciOturum {
-                        client_id: kabul_edilen.first().cloned().unwrap_or_else(|| "android".into()),
-                        refresh_token: "android".into(),
-                        sub: identity.sub().into(),
-                        nonce: identity.nonce().into(),
-                        istemciler: kabul_edilen.clone(),
-                    });
-                    (
-                        id.to_owned(),
-                        v["accessToken"]
-                            .as_str()
-                            .ok_or_else(|| anyhow!("access"))?
-                            .to_owned(),
-                    )
+                    (id.to_owned(), access)
                 }
             };
             let mut k = cihaz()?;
             adresleri_yenile(&mut k);
-            let g = Erisim::yeni(id, access, kabul_edilen, k)
-                .await
-                .context("G4")?;
+            let g = if let Some((sub, nonce)) = yenilenme_kimligi {
+                Erisim::yenilenmis(id, access, kabul_edilen, k, &sub, &nonce)
+                    .await
+                    .context("G4")?
+            } else {
+                Erisim::yeni(id, access, kabul_edilen, k)
+                    .await
+                    .context("G4")?
+            };
             g.dizin.hesabi_dogrula().await.context("G3")?;
             g.dizin.kaydet(&g.cihaz).await.context("G3")?;
             google_baglanti::etkinlestir(g.clone());
@@ -615,7 +660,7 @@ mod tests {
     #[test]
     fn android_buildconfig_derleme_ortami_olmadan_audience_saglar() {
         let ayarlar = json!({"webClientId":"test.apps.googleusercontent.com"});
-        let ids = istemciler(None, web_istemci(&ayarlar, None));
+        let ids = istemciler(None, web_istemci(&ayarlar, None), None);
         let fixture: Value =
             serde_json::from_str(include_str!("../../../../rust/tests/fixtures/google.json"))
                 .unwrap();
@@ -660,10 +705,12 @@ mod tests {
             istemciler(
                 Some("desktop.apps.googleusercontent.com"),
                 Some("test.apps.googleusercontent.com"),
+                None,
             ),
             istemciler(
                 Some("test.apps.googleusercontent.com"),
                 Some("web.apps.googleusercontent.com"),
+                None,
             ),
         ] {
             assert_eq!(ids.len(), 2);
@@ -682,27 +729,114 @@ mod tests {
     }
 
     #[test]
-    fn android_istemci_kimligi_audience_olarak_kabul_edilmez() {
+    fn android_istemci_kimligi_ayari_varken_audience_olarak_kabul_edilir() {
         let ayarlar = json!({
             "desktopClientId": "desktop.apps.googleusercontent.com",
             "webClientId": "web.apps.googleusercontent.com",
             "androidClientId": "test.apps.googleusercontent.com",
         });
-        let ids = istemciler(
-            ayarlar["desktopClientId"].as_str(),
-            web_istemci(&ayarlar, None),
-        );
-        assert_eq!(ids.len(), 2);
-        assert!(!ids
-            .iter()
-            .any(|id| id == ayarlar["androidClientId"].as_str().unwrap()));
         let fixture: Value =
             serde_json::from_str(include_str!("../../../../rust/tests/fixtures/google.json"))
                 .unwrap();
-        let d = Dogrulayici::yeni(ids, &fixture["jwks"].to_string()).unwrap();
-        assert!(d
+
+        let ids_android = istemciler(
+            ayarlar["desktopClientId"].as_str(),
+            web_istemci(&ayarlar, None),
+            android_istemci(&ayarlar, None),
+        );
+        assert_eq!(ids_android.len(), 3);
+        assert!(ids_android
+            .iter()
+            .any(|id| id == ayarlar["androidClientId"].as_str().unwrap()));
+        let d_android = Dogrulayici::yeni(ids_android, &fixture["jwks"].to_string()).unwrap();
+        assert!(d_android
+            .dogrula(fixture["token"].as_str().unwrap(), 1_700_000_100)
+            .is_ok());
+        assert!(d_android
+            .dogrula(fixture["wrong_aud"].as_str().unwrap(), 1_700_000_100)
+            .is_err());
+
+        let ids_masaustu = istemciler(
+            ayarlar["desktopClientId"].as_str(),
+            web_istemci(&ayarlar, None),
+            None,
+        );
+        assert_eq!(ids_masaustu.len(), 2);
+        assert!(!ids_masaustu
+            .iter()
+            .any(|id| id == ayarlar["androidClientId"].as_str().unwrap()));
+        let d_masaustu = Dogrulayici::yeni(ids_masaustu, &fixture["jwks"].to_string()).unwrap();
+        assert!(d_masaustu
             .dogrula(fixture["token"].as_str().unwrap(), 1_700_000_100)
             .is_err());
+    }
+
+    #[test]
+    fn android_istemci_ayari_ve_tekrarsiz_istemci_listesi() {
+        let ayarlar = json!({"androidClientId": "android.apps.googleusercontent.com"});
+        assert_eq!(
+            android_istemci(&ayarlar, Some("env.apps.googleusercontent.com")),
+            Some("android.apps.googleusercontent.com")
+        );
+        assert_eq!(
+            android_istemci(
+                &json!({"androidClientId": ""}),
+                Some("env.apps.googleusercontent.com")
+            ),
+            Some("env.apps.googleusercontent.com")
+        );
+        assert_eq!(android_istemci(&json!({}), None), None);
+
+        let ids = istemciler(
+            Some("desktop.apps.googleusercontent.com"),
+            Some("web.apps.googleusercontent.com"),
+            Some("web.apps.googleusercontent.com"),
+        );
+        assert_eq!(
+            ids,
+            vec![
+                "desktop.apps.googleusercontent.com".to_owned(),
+                "web.apps.googleusercontent.com".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn kalici_oturum_uc_istemci_ve_android_sessiz_korunur() {
+        let uc = KaliciOturum {
+            client_id: "android.apps.googleusercontent.com".into(),
+            refresh_token: "android".into(),
+            sub: "sub-1".into(),
+            nonce: "nonce-1".into(),
+            istemciler: vec![
+                "desktop.apps.googleusercontent.com".into(),
+                "web.apps.googleusercontent.com".into(),
+                "android.apps.googleusercontent.com".into(),
+            ],
+        };
+        let okunan = KaliciOturum::oku(&uc.yaz()).unwrap();
+        assert_eq!(okunan.istemciler.len(), 3);
+        assert_eq!(okunan.refresh_token, "android");
+
+        let dort = json!({
+            "client_id": "android.apps.googleusercontent.com",
+            "refresh_token": "android",
+            "sub": "sub-1",
+            "nonce": "nonce-1",
+            "istemciler": [
+                "desktop.apps.googleusercontent.com",
+                "web.apps.googleusercontent.com",
+                "android.apps.googleusercontent.com",
+                "extra.apps.googleusercontent.com"
+            ]
+        })
+        .to_string();
+        assert_eq!(KaliciOturum::oku(&dort).err().unwrap().to_string(), "G9");
+
+        assert_eq!(
+            guvenli_islem_hatasi(anyhow!("android_sessiz")).to_string(),
+            "android_sessiz"
+        );
     }
 
     #[test]
@@ -710,7 +844,7 @@ mod tests {
         let fixture: Value =
             serde_json::from_str(include_str!("../../../../rust/tests/fixtures/google.json"))
                 .unwrap();
-        let ids = istemciler(Some(""), None);
+        let ids = istemciler(Some(""), None, None);
         assert!(ids.is_empty());
         assert!(Dogrulayici::yeni(ids, &fixture["jwks"].to_string()).is_err());
     }

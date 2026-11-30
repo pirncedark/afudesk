@@ -21,7 +21,8 @@ import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 
 /** Yalnız platform sınırı. Dönen ID token Rust/JWKS doğrulamasından geçmeden
- * hesap veya onaysız bağlantı sayılmaz; token loglanmaz veya burada saklanmaz. */
+ * hesap veya onaysız bağlantı sayılmaz; yalnızca Android refresh_token
+ * GoogleGuvenliDepo (AndroidKeyStore AES-GCM) içinde saklanır ve tokenlar loglanmaz. */
 class GoogleHesap(private val activity: FlutterActivity) {
     private data class PendingAuth(
         val generation: Long,
@@ -45,13 +46,17 @@ class GoogleHesap(private val activity: FlutterActivity) {
     private var inFlightResult: MethodChannel.Result? = null
     private var resumeCancelRunnable: Runnable? = null
 
-    private fun activeClientId(): String =
-        BuildConfig.GOOGLE_ANDROID_CLIENT_ID.ifEmpty { BuildConfig.GOOGLE_WEB_CLIENT_ID }
+    private fun activeClientId(): String = BuildConfig.GOOGLE_ANDROID_CLIENT_ID
 
     fun handle(call: MethodCall, result: MethodChannel.Result) {
         try {
             when (call.method) {
-                "ayarlar" -> result.success(mapOf("webClientId" to activeClientId()))
+                "ayarlar" -> result.success(
+                    mapOf(
+                        "webClientId" to BuildConfig.GOOGLE_WEB_CLIENT_ID,
+                        "androidClientId" to activeClientId()
+                    )
+                )
                 "giris" -> {
                     if (pending != null || inFlightResult != null) {
                         fail(result)
@@ -61,13 +66,19 @@ class GoogleHesap(private val activity: FlutterActivity) {
                     val nonce = requireNotNull(call.argument<String>("nonce"))
                     val sessiz = call.argument<Boolean>("sessiz") ?: false
                     require(nonce.length in 43..256)
-                    if (sessiz) {
-                        fail(result, code = "G6")
-                        return
-                    }
                     val clientId = activeClientId()
                     if (!clientId.endsWith(".apps.googleusercontent.com") || clientId.any { it.isWhitespace() }) {
                         fail(result, code = "G2")
+                        return
+                    }
+                    if (sessiz) {
+                        val refreshToken = readRefreshToken()
+                        if (refreshToken == null) {
+                            fail(result, code = "G6")
+                            return
+                        }
+                        inFlightResult = result
+                        executor.execute { refreshSession(requestGeneration, clientId, refreshToken, result) }
                         return
                     }
                     val prefix = clientId.removeSuffix(".apps.googleusercontent.com")
@@ -207,16 +218,10 @@ class GoogleHesap(private val activity: FlutterActivity) {
         executor.shutdownNow()
     }
 
-    private fun exchangeCode(auth: PendingAuth, code: String) {
+    private fun postTokenRequest(form: List<Pair<String, String>>): Pair<Int, String> {
         var conn: HttpsURLConnection? = null
         try {
-            val form = listOf(
-                "client_id" to auth.clientId,
-                "redirect_uri" to auth.redirectUri,
-                "code_verifier" to auth.codeVerifier,
-                "grant_type" to "authorization_code",
-                "code" to code
-            ).joinToString("&") { (k, v) ->
+            val formBytes = form.joinToString("&") { (k, v) ->
                 "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
             }.toByteArray(Charsets.UTF_8)
 
@@ -228,14 +233,30 @@ class GoogleHesap(private val activity: FlutterActivity) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 setRequestProperty("Accept", "application/json")
-                setFixedLengthStreamingMode(form.size)
+                setFixedLengthStreamingMode(formBytes.size)
             }
-            conn.outputStream.use { it.write(form) }
+            conn.outputStream.use { it.write(formBytes) }
 
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
             val bodyBytes = stream?.use { readCapped(it, 64 * 1024) } ?: ByteArray(0)
-            val bodyText = String(bodyBytes, Charsets.UTF_8)
+            return status to String(bodyBytes, Charsets.UTF_8)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun exchangeCode(auth: PendingAuth, code: String) {
+        try {
+            val (status, bodyText) = postTokenRequest(
+                listOf(
+                    "client_id" to auth.clientId,
+                    "redirect_uri" to auth.redirectUri,
+                    "code_verifier" to auth.codeVerifier,
+                    "grant_type" to "authorization_code",
+                    "code" to code
+                )
+            )
 
             if (status !in 200..299) {
                 val errName = try {
@@ -248,7 +269,7 @@ class GoogleHesap(private val activity: FlutterActivity) {
                     "access_denied", "invalid_grant" -> "G3"
                     else -> "G3"
                 }
-                postFailure(auth, null, mapped, status)
+                postFailure(auth.generation, auth.result, null, mapped, status)
                 return
             }
 
@@ -257,39 +278,155 @@ class GoogleHesap(private val activity: FlutterActivity) {
             val accessToken = json.optString("access_token", "")
             val tokenType = json.optString("token_type", "")
             val scope = json.optString("scope", "")
+            val refreshToken = json.optString("refresh_token", "")
 
             if (idToken.isEmpty() || idToken.length > 16_384 ||
                 accessToken.isEmpty() || accessToken.length > 16_384 ||
                 !tokenType.equals("Bearer", ignoreCase = true)
             ) {
-                postFailure(auth, null, "G3", status)
+                postFailure(auth.generation, auth.result, null, "G3", status)
                 return
             }
             if (scope.isNotEmpty() && !scope.split(Regex("\\s+")).contains("https://www.googleapis.com/auth/drive.appdata")) {
-                postFailure(auth, null, "G3", status)
+                postFailure(auth.generation, auth.result, null, "G3", status)
                 return
             }
 
             mainHandler.post {
                 if (generation == auth.generation && inFlightResult === auth.result) {
+                    if (refreshToken.isNotEmpty() && refreshToken.length <= 16_384) {
+                        try {
+                            saveRefreshToken(refreshToken)
+                        } catch (_: Exception) {}
+                    }
                     inFlightResult = null
                     auth.result.success(mapOf("idToken" to idToken, "accessToken" to accessToken))
                 }
             }
         } catch (e: IOException) {
-            postFailure(auth, e, "G5", null)
+            postFailure(auth.generation, auth.result, e, "G5", null)
         } catch (e: Exception) {
-            postFailure(auth, e, "G9", null)
-        } finally {
-            conn?.disconnect()
+            postFailure(auth.generation, auth.result, e, "G9", null)
         }
     }
 
-    private fun postFailure(auth: PendingAuth, e: Exception?, code: String, status: Int?) {
+    private fun refreshSession(
+        requestGeneration: Long,
+        clientId: String,
+        refreshToken: String,
+        result: MethodChannel.Result
+    ) {
+        try {
+            val (status, bodyText) = postTokenRequest(
+                listOf(
+                    "client_id" to clientId,
+                    "refresh_token" to refreshToken,
+                    "grant_type" to "refresh_token"
+                )
+            )
+
+            if (status !in 200..299) {
+                val errName = try {
+                    JSONObject(bodyText).optString("error", "")
+                } catch (_: Exception) {
+                    ""
+                }
+                when (errName) {
+                    "invalid_grant" -> {
+                        mainHandler.post {
+                            if (generation == requestGeneration && inFlightResult === result) {
+                                try {
+                                    depo.sil()
+                                } catch (_: Exception) {}
+                                inFlightResult = null
+                                fail(result, null, "G6", status)
+                            }
+                        }
+                    }
+                    "invalid_client", "unauthorized_client" ->
+                        postFailure(requestGeneration, result, null, "G2", status)
+                    else ->
+                        postFailure(requestGeneration, result, null, "G5", status)
+                }
+                return
+            }
+
+            val json = JSONObject(bodyText)
+            val idToken = json.optString("id_token", "")
+            val accessToken = json.optString("access_token", "")
+            val tokenType = json.optString("token_type", "")
+            val scope = json.optString("scope", "")
+            val rotatedRefreshToken = json.optString("refresh_token", "")
+
+            if (idToken.isEmpty() || idToken.length > 16_384 ||
+                accessToken.isEmpty() || accessToken.length > 16_384 ||
+                !tokenType.equals("Bearer", ignoreCase = true)
+            ) {
+                postFailure(requestGeneration, result, null, "G3", status)
+                return
+            }
+            if (scope.isNotEmpty() && !scope.split(Regex("\\s+")).contains("https://www.googleapis.com/auth/drive.appdata")) {
+                postFailure(requestGeneration, result, null, "G3", status)
+                return
+            }
+
+            mainHandler.post {
+                if (generation == requestGeneration && inFlightResult === result) {
+                    if (rotatedRefreshToken.isNotEmpty() && rotatedRefreshToken.length <= 16_384) {
+                        try {
+                            saveRefreshToken(rotatedRefreshToken)
+                        } catch (_: Exception) {}
+                    }
+                    inFlightResult = null
+                    result.success(
+                        mapOf(
+                            "idToken" to idToken,
+                            "accessToken" to accessToken,
+                            "yenilenmis" to true
+                        )
+                    )
+                }
+            }
+        } catch (e: IOException) {
+            postFailure(requestGeneration, result, e, "G5", null)
+        } catch (e: Exception) {
+            postFailure(requestGeneration, result, e, "G9", null)
+        }
+    }
+
+    private fun readRefreshToken(): String? {
+        var bytes: ByteArray? = null
+        return try {
+            bytes = depo.oku() ?: return null
+            val token = JSONObject(String(bytes, Charsets.UTF_8)).optString("refresh_token", "")
+            token.takeIf { it.isNotEmpty() && it.length <= 16_384 }
+        } catch (_: Exception) {
+            null
+        } finally {
+            bytes?.fill(0)
+        }
+    }
+
+    private fun saveRefreshToken(refreshToken: String) {
+        val bytes = JSONObject().put("refresh_token", refreshToken).toString().toByteArray(Charsets.UTF_8)
+        try {
+            depo.yaz(bytes)
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    private fun postFailure(
+        requestGeneration: Long,
+        result: MethodChannel.Result,
+        e: Exception?,
+        code: String,
+        status: Int?
+    ) {
         mainHandler.post {
-            if (generation == auth.generation && inFlightResult === auth.result) {
+            if (generation == requestGeneration && inFlightResult === result) {
                 inFlightResult = null
-                fail(auth.result, e, code, status)
+                fail(result, e, code, status)
             }
         }
     }
