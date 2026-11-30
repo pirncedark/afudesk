@@ -1436,3 +1436,101 @@ async fn host_kimligi_yeniden_acilista_ayni() {
         "veri klasörü yoksa her açılışta yeni kimlik"
     );
 }
+
+// ---- Kabul testleri (uzun; CI'da `--ignored` ile koşar) ----
+
+fn rss_kb() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmRSS:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn kabul_yuz_kez_baglan_kapat() {
+    let adet: usize = std::env::var("KABUL_BAGLANTI").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
+    let (hv, iv) = (gecici_klasor("host_veri"), gecici_klasor("iz_veri"));
+    let fab = Arc::new(SahteFabrika::new(64, 48));
+    let mut h = host::baslat(kayitli_ayar("909090", &hv), fab).await.unwrap();
+    let kayit = eslestir(&mut h, &iv).await;
+    let mut basarili = 0usize;
+    let mut rss = Vec::new();
+    for tur in 0..adet {
+        let mut i = izleyici::kayitli_baglan(&kayit.host_kimlik, &iv, "Veli", None)
+            .await
+            .unwrap_or_else(|e| panic!("tur {tur}: bağlanamadı: {e}"));
+        loop {
+            match tokio::time::timeout(Duration::from_secs(20), h.olaylar.recv()).await {
+                Ok(Some(HostOlay::Istek { .. })) => break,
+                Ok(Some(_)) => continue,
+                o => panic!("tur {tur}: istek gelmedi: {o:?}"),
+            }
+        }
+        h.komut(HostKomut::Kabul(izinler_kontrollu())).await;
+        match iz_bekle(&mut i, |o| matches!(o, IzleyiciOlay::Kare { .. } | IzleyiciOlay::Koptu { .. })).await {
+            IzleyiciOlay::Kare { .. } => basarili += 1,
+            o => panic!("tur {tur}: kare yerine {o:?}"),
+        }
+        // Uygulamadaki sıra: akışı bırak, köprü iş parçacığından (Tokio dışı) kapat.
+        let alici = std::mem::replace(&mut i.olaylar, tokio::sync::mpsc::channel(1).1);
+        drop(alici);
+        std::thread::spawn(move || i.kapat()).join().expect("kapat panikledi");
+        if tur % 10 == 9 {
+            rss.push(rss_kb());
+        }
+    }
+    println!("KABUL baglanti {basarili}/{adet} rss_kb={rss:?}");
+    assert_eq!(basarili, adet);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn kabul_kesintisiz_oturum() {
+    let dakika: u64 = std::env::var("KABUL_DAKIKA").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let fab = Arc::new(SahteFabrika::new(160, 100));
+    let girdiler = fab.girdiler.clone();
+    let (_h, mut i) = akan_oturum(fab, "123456").await;
+    let bitis = std::time::Instant::now() + Duration::from_secs(dakika * 60);
+    let mut son_olay = std::time::Instant::now();
+    let mut en_uzun_bosluk = Duration::ZERO;
+    let (mut kare, mut olay) = (0u64, 0u64);
+    let mut rss = Vec::new();
+    let mut sonraki_olcum = std::time::Instant::now();
+    let mut x = 0.0f32;
+    while std::time::Instant::now() < bitis {
+        match tokio::time::timeout(Duration::from_secs(1), i.olaylar.recv()).await {
+            Ok(Some(o)) => {
+                en_uzun_bosluk = en_uzun_bosluk.max(son_olay.elapsed());
+                son_olay = std::time::Instant::now();
+                olay += 1;
+                match o {
+                    IzleyiciOlay::Kare { .. } => kare += 1,
+                    IzleyiciOlay::Koptu { sebep } => panic!("oturum koptu: {sebep}"),
+                    _ => {}
+                }
+            }
+            Ok(None) => panic!("izleyici kapandı"),
+            Err(_) => {}
+        }
+        // Ekran değişsin diye girdi gönder (sahte host her girdide yeni kare üretir).
+        x = (x + 0.01) % 1.0;
+        i.gonder(Girdi::FareKonum { x, y: 0.5 }).await;
+        assert!(son_olay.elapsed() < Duration::from_secs(30), "30 sn olay yok");
+        if std::time::Instant::now() >= sonraki_olcum {
+            rss.push(rss_kb());
+            sonraki_olcum += Duration::from_secs(60);
+        }
+    }
+    assert!(!i.kapali_mi(), "oturum sonunda bağlantı kapalı");
+    let girdi = girdiler.lock().unwrap().len();
+    println!(
+        "KABUL oturum dakika={dakika} kare={kare} olay={olay} girdi_host={girdi} en_uzun_bosluk_ms={} rss_kb_dakikalik={rss:?}",
+        en_uzun_bosluk.as_millis()
+    );
+    assert!(girdi > 0, "host hiç girdi almadı");
+}

@@ -1,0 +1,95 @@
+name: Kabul testi
+
+# Stabil sürüm kabul ölçümleri. Gerçek cihaz değildir: Android ölçümleri
+# emülatörde, bağlantı ölçümleri gerçek ağ yığını + sahte ekran kaynağıyla yapılır.
+on:
+  workflow_dispatch:
+    inputs:
+      dakika:
+        description: "Kesintisiz oturum süresi (dk)"
+        required: false
+        default: "60"
+      eski:
+        description: "Güncelleme testinde eski sürüm etiketi"
+        required: false
+        default: "v1.10.18"
+
+jobs:
+  baglanti:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 100 bağlantı + kesintisiz oturum (gerçek ağ, sahte ekran)
+        working-directory: rust
+        env:
+          KABUL_BAGLANTI: "100"
+          KABUL_DAKIKA: ${{ inputs.dakika || '60' }}
+        run: |
+          cargo test --release --lib -- --ignored --nocapture --test-threads=1 kabul_ 2>&1 | tee kabul.log
+          grep -E "KABUL|test result" kabul.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kabul-baglanti
+          path: rust/kabul.log
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.44.9
+          channel: stable
+      - name: İmza anahtarı
+        working-directory: app/android
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PAROLA: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > afudesk.p12
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=afudesk\nkeyPassword=%s\n' \
+            "$PWD/afudesk.p12" "$KEYSTORE_PAROLA" "$KEYSTORE_PAROLA" > key.properties
+      - name: Yeni APK derle (release)
+        working-directory: app
+        env:
+          AFUDESK_GOOGLE_WEB_CLIENT_ID: ${{ vars.AFUDESK_GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          flutter pub get
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk ../yeni.apk
+      - name: Eski APK indir
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "${{ inputs.eski || 'v1.10.18' }}" -R "${{ github.repository }}" -p AfuDesk-android.apk -O eski.apk
+      - name: KVM aç
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          pip install pillow
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: bash .github/kabul/android.sh
+      - name: Değerlendir
+        run: python3 .github/kabul/degerlendir.py
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kabul-android
+          path: kabul/
