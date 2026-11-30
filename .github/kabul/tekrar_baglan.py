@@ -130,6 +130,7 @@ def log(s):
     rapor.flush()
 
 
+adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
 adb("uninstall", P)
 adb("install", APK)
 adb("logcat", "-c")
@@ -143,6 +144,12 @@ for tur in range(1, TUR + 1):
     if not bekle_ve_dokun(r"Kodla bağlantı"):
         log(f"tur {tur}: 'Kodla bağlantı' bulunamadı")
         kaydet(f"bulunamadi_tur{tur}")
+        break
+    time.sleep(2)
+    # Kodla bağlantı ekranında önce "Bağlan" kartına dokunulur, sonra kod formu açılır.
+    if not bekle_ve_dokun(r"Sana gönderilen kodu|^Bağlan$"):
+        log(f"tur {tur}: 'Bağlan' kartı bulunamadı")
+        kaydet(f"kart_yok_tur{tur}")
         break
     time.sleep(2)
     if tur == 1:
