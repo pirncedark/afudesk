@@ -102,7 +102,7 @@ fn dik_alan(calisma: Alan, en: u32, boy: u32) -> Result<Alan> {
         "Terminal boyutu alınamadı. Yeniden dene."
     );
     let oran = en as f64 / boy as f64;
-    let h = ((calisma.boy as f64 * 0.9)
+    let h = ((calisma.boy as f64)
         .min(calisma.en as f64 / oran)
         .floor() as u32)
         .max(1);
@@ -189,6 +189,16 @@ pub struct TerminalOturumu {
     _geri: GeriYukle,
 }
 
+// HWND(-1) is a pseudo-handle and can never identify a listed window.
+pub const YENI_TERMINAL: u64 = u64::MAX;
+
+pub fn yeni_terminal() -> Result<u64> {
+    #[cfg(windows)]
+    { win::yeni_terminal() }
+    #[cfg(not(windows))]
+    { anyhow::bail!("Terminal için Windows bilgisayar seç.") }
+}
+
 pub fn listele() -> Result<Vec<Pencere>> {
     #[cfg(windows)]
     {
@@ -258,7 +268,7 @@ mod win {
     use super::*;
     use windows_sys::Win32::{
         Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT},
-        Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY},
+        Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY},
         System::Threading::{
             AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
             PROCESS_QUERY_LIMITED_INFORMATION,
@@ -411,6 +421,57 @@ mod win {
         1
     }
 
+    fn powershell_baslat(baslik: &str) -> Result<()> {
+        use std::{os::windows::ffi::OsStrExt, ptr};
+        use windows_sys::Win32::System::Threading::{
+            CreateProcessW, CREATE_NEW_CONSOLE, PROCESS_INFORMATION, STARTUPINFOW,
+        };
+        let sistem = std::env::var_os("SystemRoot")
+            .ok_or_else(|| anyhow::anyhow!("PowerShell açılamadı. Yeniden dene."))?;
+        let ps = std::path::PathBuf::from(sistem).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let exe: Vec<u16> = ps.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut ad: Vec<u16> = baslik.encode_utf16().chain(Some(0)).collect();
+        let mut komut: Vec<u16> = format!(
+            r#"powershell.exe -NoLogo -NoExit -Command "$Host.UI.RawUI.WindowTitle = '{}'""#, baslik
+        ).encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let mut ayar: STARTUPINFOW = std::mem::zeroed();
+            ayar.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+            ayar.lpTitle = ad.as_mut_ptr();
+            let mut islem: PROCESS_INFORMATION = std::mem::zeroed();
+            // Give the new console its own input/output, even if the host uses pipes.
+            ensure!(CreateProcessW(exe.as_ptr(), komut.as_mut_ptr(), ptr::null(), ptr::null(),
+                0, CREATE_NEW_CONSOLE, ptr::null(), ptr::null(), &ayar, &mut islem) != 0,
+                "PowerShell açılamadı. Yeniden dene.");
+            CloseHandle(islem.hThread);
+            CloseHandle(islem.hProcess);
+        }
+        Ok(())
+    }
+
+    pub(super) fn yeni_terminal() -> Result<u64> {
+        use std::{process::Command, time::{Duration, Instant}};
+
+        let baslik = format!("AfuDesk-{:032x}", rand::random::<u128>());
+        let wt = std::env::var_os("LOCALAPPDATA")
+            .map(|p| std::path::PathBuf::from(p).join(r"Microsoft\WindowsApps\wt.exe"));
+        let basladi = wt.is_some_and(|wt| Command::new(wt)
+            .args(["-w", "new", "--focus", "new-tab", "--title", &baslik, "--suppressApplicationTitle"])
+            .spawn().is_ok());
+        if !basladi {
+            powershell_baslat(&baslik)?;
+        }
+        let son = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(p) = listele()?.into_iter()
+                .find(|p| p.tur == "terminal" && p.baslik.contains(&baslik)) {
+                return Ok(p.id);
+            }
+            ensure!(Instant::now() < son, "Terminal görünmedi. Yeniden dene.");
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    }
+
     pub(super) fn listele() -> Result<Vec<Pencere>> {
         let mut liste: Vec<Pencere> = Vec::new();
         ensure!(
@@ -532,11 +593,22 @@ mod win {
                 "Terminal görünmüyor. Yeniden aç."
             );
             let mut r: RECT = std::mem::zeroed();
+            let mut konum = POINT { x: 0, y: 0 };
             ensure!(
-                GetWindowRect(hwnd, &mut r) != 0,
+                GetClientRect(hwnd, &mut r) != 0 && ClientToScreen(hwnd, &mut konum) != 0,
                 "Terminal alınamadı. Yeniden seç."
             );
-            let a = rect(r);
+            let mut a = Alan { x: konum.x, y: konum.y, ..rect(r) };
+            // Windows Terminal draws its tab strip inside the non-client island.
+            let sinif = windows_sys::w!("DRAG_BAR_WINDOW_CLASS");
+            let cubuk = FindWindowExW(hwnd, std::ptr::null_mut(), sinif, std::ptr::null());
+            if !cubuk.is_null() && IsWindowVisible(cubuk) != 0 && GetWindowRect(cubuk, &mut r) != 0 {
+                let kes = (r.bottom - a.y).max(0) as u32;
+                if kes < a.boy {
+                    a.y += kes as i32;
+                    a.boy -= kes;
+                }
+            }
             kesisim(
                 Alan {
                     x: a.x - ekran.x,
@@ -613,7 +685,7 @@ mod tests {
             boy: 1040,
         };
         let a = dik_alan(calisma, 1080, 2340).unwrap();
-        assert_eq!(a.boy, 936);
+        assert_eq!(a.boy, calisma.boy);
         assert!((a.en as f64 / a.boy as f64 - 1080.0 / 2340.0).abs() < 0.002);
         assert!(a.x >= calisma.x && a.y >= calisma.y);
         assert!(dik_alan(calisma, 0, 200).is_err());

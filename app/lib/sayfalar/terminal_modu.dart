@@ -1,5 +1,7 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
@@ -9,6 +11,8 @@ class TerminalModu extends StatelessWidget {
   final String? secilenTerminal;
   final ValueChanged<Map<String, dynamic>>? terminalSec;
   final VoidCallback? gorselGonder;
+  final VoidCallback? gorselYapistir;
+  final ValueChanged<Size>? alanOlculdu;
   final ui.Image? kare;
   final Widget yaziAlani;
   final bool ctrl;
@@ -26,6 +30,8 @@ class TerminalModu extends StatelessWidget {
     this.secilenTerminal,
     this.terminalSec,
     this.gorselGonder,
+    this.gorselYapistir,
+    this.alanOlculdu,
     required this.kare,
     required this.yaziAlani,
     required this.ctrl,
@@ -45,7 +51,7 @@ class TerminalModu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget dugme(String ad, String etiket, VoidCallback islem) => Padding(
+    Widget dugme(String ad, String etiket, VoidCallback? islem) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: 2),
       child: OutlinedButton(
         key: Key('terminal_$ad'),
@@ -60,13 +66,24 @@ class TerminalModu extends StatelessWidget {
         child: Text(etiket),
       ),
     );
+    final seenIds = <String>{};
+    final benzersizTerminaller = <Map<String, dynamic>>[];
+    for (final t in terminaller) {
+      final id = '${t['id']}';
+      if (seenIds.add(id)) benzersizTerminaller.add(t);
+    }
+    final gecerliSecim =
+        secilenTerminal != null && seenIds.contains(secilenTerminal)
+        ? secilenTerminal
+        : null;
+    final imeAcik = MediaQuery.viewInsetsOf(context).bottom > 0;
     final sayfa = PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) kapat();
       },
       child: Scaffold(
-        key: const Key('terminal_modu'),
+        key: Key(alanOlculdu == null ? 'terminal_modu' : 'terminal_bekliyor'),
         backgroundColor: Colors.black,
         resizeToAvoidBottomInset: true,
         body: SafeArea(
@@ -80,10 +97,10 @@ class TerminalModu extends StatelessWidget {
                     child: DropdownButton<String>(
                       key: const Key('terminal_secici'),
                       isExpanded: true,
-                      value: secilenTerminal,
+                      value: gecerliSecim,
                       hint: const Text('Terminal seç'),
                       items: [
-                        for (final t in terminaller)
+                        for (final t in benzersizTerminaller)
                           DropdownMenuItem(
                             value: '${t['id']}',
                             child: Text(
@@ -96,7 +113,7 @@ class TerminalModu extends StatelessWidget {
                           ? null
                           : (id) {
                               terminalSec!(
-                                terminaller.firstWhere(
+                                benzersizTerminaller.firstWhere(
                                   (t) => '${t['id']}' == id,
                                 ),
                               );
@@ -107,13 +124,33 @@ class TerminalModu extends StatelessWidget {
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, c) {
+                    if (!c.maxWidth.isFinite ||
+                        !c.maxHeight.isFinite ||
+                        c.maxWidth <= 0 ||
+                        c.maxHeight <= 0) {
+                      return const SizedBox.shrink();
+                    }
+                    final olculdu = alanOlculdu;
+                    if (olculdu != null) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (context.mounted) olculdu(c.biggest);
+                      });
+                    }
                     final k = kare;
-                    if (k == null) {
+                    if (k == null ||
+                        (kDebugMode && k.debugDisposed) ||
+                        k.width <= 0 ||
+                        k.height <= 0) {
                       return const Center(child: CircularProgressIndicator());
                     }
                     final alan = Size(
                       c.maxWidth,
-                      c.maxWidth * k.height / k.width,
+                      imeAcik || klavyeAcik
+                          ? math.max(
+                              c.maxHeight,
+                              c.maxWidth * k.height / k.width,
+                            )
+                          : c.maxHeight,
                     );
                     // reverse keeps the prompt visible when the software keyboard shrinks
                     // the viewport; the user can scroll back to earlier lines.
@@ -205,6 +242,11 @@ class TerminalModu extends StatelessWidget {
                               dugme('ctrl_c', 'Ctrl+C', kopyayiKes),
                               dugme('ctrl_p', 'Ctrl+P', ctrlP),
                               dugme('yapistir', 'Yapıştır', yapistir),
+                              dugme(
+                                'gorsel_yapistir',
+                                '📋 Görsel',
+                                gorselYapistir,
+                              ),
                               IconButton(
                                 key: const Key('oturum_gorsel_gonder'),
                                 tooltip: 'Görsel gönder',

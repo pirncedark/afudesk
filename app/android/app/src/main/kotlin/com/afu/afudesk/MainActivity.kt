@@ -2,7 +2,12 @@ package com.afu.afudesk
 
 import android.os.Build
 import android.os.Bundle
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -303,6 +308,36 @@ class MainActivity : FlutterActivity() {
                 result.success(filesDir.absolutePath)
             } else result.notImplemented()
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "afudesk/pano")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "gorselAl") {
+                    try {
+                        val clip = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                            .primaryClip
+                        if (clip == null || clip.itemCount == 0) {
+                            result.success(null); return@setMethodCallHandler
+                        }
+                        val item = clip.getItemAt(0)
+                        val uri: Uri? = item.uri
+                        if (uri == null) {
+                            result.success(null); return@setMethodCallHandler
+                        }
+                        val bitmap = if (Build.VERSION.SDK_INT >= 28) {
+                            ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri))
+                        } else {
+                            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                        }
+                        if (bitmap == null) {
+                            result.success(null); return@setMethodCallHandler
+                        }
+                        val baos = java.io.ByteArrayOutputStream()
+                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                        result.success(baos.toByteArray())
+                    } catch (_: Exception) {
+                        result.success(null)
+                    }
+                } else result.notImplemented()
+            }
     }
 
     override fun onDestroy() {

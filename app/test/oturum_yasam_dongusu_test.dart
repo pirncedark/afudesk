@@ -1,0 +1,323 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:afudesk/motor.dart';
+import 'package:afudesk/sayfalar/oturum.dart';
+import 'package:afudesk/sayfalar/terminal_modu.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'sahte_motor.dart';
+
+Uint8List _gri(int g, int y) => Uint8List.fromList(List.filled(g * y * 4, 128));
+
+Future<void> _kareBekle(
+  WidgetTester t,
+  SahteMotor m, {
+  Key anahtar = const Key('oturum_kare'),
+}) async {
+  await t.runAsync(() async {
+    m.izleyici.add(
+      IzleyiciOlay('kare', genislik: 200, yukseklik: 100, rgba: _gri(200, 100)),
+    );
+  });
+  await _bekleAnahtar(t, anahtar);
+}
+
+Future<void> _bekleAnahtar(WidgetTester t, Key anahtar) async {
+  await t.pump();
+  for (var i = 0; i < 200 && find.byKey(anahtar).evaluate().isEmpty; i++) {
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await t.pump();
+  }
+  await t.pump();
+}
+
+void _arkaPlanaAl(WidgetTester t) {
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+}
+
+void _onPlanaDon(WidgetTester t) {
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+}
+
+void main() {
+  testWidgets('Oturumun açılış ve dönüşteki ilk karesi içerik çizer', (t) async {
+    final m = SahteMotor()..dokunmatik = true;
+    final alan = GlobalKey();
+    Future<void> cizimiDogrula() async {
+      final sinir = alan.currentContext!.findRenderObject() as RenderRepaintBoundary;
+      final renkler = await t.runAsync(() async {
+        final resim = await sinir.toImage(pixelRatio: 0.5);
+        try {
+          final veri = await resim.toByteData(format: ui.ImageByteFormat.rawRgba);
+          return veri!.buffer.asUint32List().toSet().length;
+        } finally {
+          resim.dispose();
+        }
+      });
+      expect(t.takeException(), isNull);
+      expect(find.byType(ErrorWidget), findsNothing);
+      expect(renkler, greaterThan(1));
+    }
+
+    await t.pumpWidget(RepaintBoundary(
+      key: alan,
+      child: MaterialApp(home: OturumSayfasi(motor: m)),
+    ));
+    expect(find.text('Bağlanılıyor…'), findsOneWidget);
+    await cizimiDogrula();
+    m.izleyici.add(IzleyiciOlay('kabul', kontrol: true));
+    await t.pump();
+    await _kareBekle(t, m);
+    expect(find.byKey(const Key('oturum_kare')), findsOneWidget);
+    _arkaPlanaAl(t);
+    _onPlanaDon(t);
+    await t.pump();
+    await cizimiDogrula();
+    await _bekleAnahtar(t, const Key('oturum_kare'));
+    expect(find.byKey(const Key('oturum_kare')), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final dokunmatik in [false, true]) {
+    testWidgets(
+      'paused -> resumed hatasiz doner ve goruntuyu yeniden cizer (dokunmatik=$dokunmatik)',
+      (t) async {
+        final m = SahteMotor()..dokunmatik = dokunmatik;
+        await t.pumpWidget(MaterialApp(home: OturumSayfasi(motor: m)));
+        m.izleyici.add(IzleyiciOlay('kabul', kontrol: true));
+        await t.pump();
+
+        await _kareBekle(t, m);
+        expect(find.byKey(const Key('oturum_kare')), findsOneWidget);
+        final ilkOnay = m.kareOnayi;
+        expect(ilkOnay, greaterThan(0));
+
+        _arkaPlanaAl(t);
+        expect(t.takeException(), isNull);
+        expect(find.byType(ErrorWidget), findsNothing);
+
+        // Arka plandayken gelen kare GPU dokusu biriktirmez, onbellege alinir.
+        await t.runAsync(() async {
+          m.izleyici.add(
+            IzleyiciOlay(
+              'kare',
+              genislik: 200,
+              yukseklik: 100,
+              rgba: _gri(200, 100),
+            ),
+          );
+        });
+
+        m.cagrilar.clear();
+        _onPlanaDon(t);
+        await _bekleAnahtar(t, const Key('oturum_kare'));
+
+        expect(t.takeException(), isNull);
+        expect(find.byType(ErrorWidget), findsNothing);
+        expect(find.byKey(const Key('oturum_kare')), findsOneWidget);
+        expect(m.cagrilar, contains('izleyiciCanlandir'));
+        expect(m.kareOnayi, greaterThan(ilkOnay));
+
+        await t.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  testWidgets('terminal modunda paused -> resumed hatasiz doner', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(420, 850);
+    addTearDown(t.view.reset);
+    final m = SahteMotor();
+    await t.pumpWidget(MaterialApp(home: OturumSayfasi(motor: m)));
+    m.izleyici.add(IzleyiciOlay('kabul', kontrol: true));
+    await t.pump();
+
+    await t.tap(find.byKey(const Key('oturum_terminal')));
+    m.izleyici.add(
+      IzleyiciOlay(
+        'terminal_liste',
+        metin: '[{"id":42,"baslik":"Kod","uygulama":"PowerShell"}]',
+      ),
+    );
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text('Kod').first);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    m.izleyici.add(IzleyiciOlay('terminal_durum', metin: 'acik'));
+    await t.pump();
+
+    await _kareBekle(t, m, anahtar: const Key('terminal_kare'));
+    expect(find.byKey(const Key('terminal_modu')), findsOneWidget);
+    expect(find.byKey(const Key('terminal_kare')), findsOneWidget);
+
+    _arkaPlanaAl(t);
+    await t.runAsync(() async {
+      m.izleyici.add(
+        IzleyiciOlay('kare', genislik: 200, yukseklik: 100, rgba: _gri(200, 100)),
+      );
+    });
+
+    m.cagrilar.clear();
+    _onPlanaDon(t);
+    await _bekleAnahtar(t, const Key('terminal_kare'));
+
+    expect(t.takeException(), isNull);
+    expect(find.byType(ErrorWidget), findsNothing);
+    expect(find.byKey(const Key('terminal_modu')), findsOneWidget);
+    expect(find.byKey(const Key('terminal_kare')), findsOneWidget);
+    expect(m.cagrilar, contains('izleyiciCanlandir'));
+
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'yeniden baglanma durumunda paused -> resumed izleyiciYenidenBaglan cagirir',
+    (t) async {
+      t.view.physicalSize = const Size(1200, 800);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final m = SahteMotor();
+      await t.pumpWidget(MaterialApp(home: OturumSayfasi(motor: m)));
+      m.izleyici.add(IzleyiciOlay('kabul', kontrol: true));
+      await t.pump();
+      m.izleyici.add(
+        IzleyiciOlay('yeniden', metin: 'Bağlantı koptu, yeniden bağlanılıyor…'),
+      );
+      await t.pump();
+
+      _arkaPlanaAl(t);
+      m.cagrilar.clear();
+      _onPlanaDon(t);
+      await t.pump();
+
+      expect(t.takeException(), isNull);
+      expect(find.byType(ErrorWidget), findsNothing);
+      expect(find.byKey(const Key('oturum_mesaj')), findsNothing);
+      expect(m.cagrilar, contains('izleyiciYenidenBaglan'));
+
+      m.izleyici.add(IzleyiciOlay('istatistik', rttMs: 25, fps: 60));
+      await _kareBekle(t, m);
+      expect(find.byKey(const Key('oturum_kare')), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'arka planda baglanti koparsa resumed olunca otomatik yeniden baglanir',
+    (t) async {
+      final m = SahteMotor();
+      var baglantiSayisi = 0;
+      await t.pumpWidget(
+        MaterialApp(
+          home: OturumSayfasi(
+            motor: m,
+            baglantiAc: () {
+              baglantiSayisi++;
+              return m.izleyici.stream;
+            },
+          ),
+        ),
+      );
+      m.izleyici.add(IzleyiciOlay('kabul', kontrol: true));
+      await t.pump();
+      await _kareBekle(t, m);
+      expect(baglantiSayisi, 1);
+
+      _arkaPlanaAl(t);
+      m.izleyici.add(IzleyiciOlay('koptu', metin: 'Bağlantı kapandı.'));
+
+      expect(find.byKey(const Key('oturum_mesaj')), findsNothing);
+
+      _onPlanaDon(t);
+      await t.pump();
+      expect(baglantiSayisi, 2);
+
+      m.izleyici.add(IzleyiciOlay('kabul', kontrol: true));
+      await _kareBekle(t, m);
+      expect(t.takeException(), isNull);
+      expect(find.byType(ErrorWidget), findsNothing);
+      expect(find.byKey(const Key('oturum_kare')), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('dispose olmus kare ve sifir boyutlu alan hata vermez', (t) async {
+    final kayit = ui.PictureRecorder();
+    ui.Canvas(kayit);
+    final resim = kayit.endRecording();
+    final kare = resim.toImageSync(100, 100);
+    resim.dispose();
+    kare.dispose();
+
+    void bos() {}
+    await t.pumpWidget(
+      MaterialApp(
+        home: TerminalModu(
+          kare: kare,
+          yaziAlani: const SizedBox(height: 1),
+          ctrl: false,
+          klavyeAcik: false,
+          kapat: bos,
+          klavye: bos,
+          ctrlDegistir: bos,
+          kopyayiKes: bos,
+          ctrlP: bos,
+          yapistir: bos,
+          tus: (_) {},
+          basKonus: (_) {},
+          konum: (_, _) {},
+          fare: (_) {},
+          kaydir: (_) {},
+        ),
+      ),
+    );
+    expect(t.takeException(), isNull);
+    expect(find.byType(ErrorWidget), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    final kayit2 = ui.PictureRecorder();
+    ui.Canvas(kayit2);
+    final resim2 = kayit2.endRecording();
+    final gecerli = resim2.toImageSync(100, 100);
+    addTearDown(gecerli.dispose);
+    addTearDown(resim2.dispose);
+
+    await t.pumpWidget(
+      MaterialApp(
+        home: SizedBox.shrink(
+          child: TerminalModu(
+            kare: gecerli,
+            yaziAlani: const SizedBox(height: 1),
+            ctrl: false,
+            klavyeAcik: false,
+            kapat: bos,
+            klavye: bos,
+            ctrlDegistir: bos,
+            kopyayiKes: bos,
+            ctrlP: bos,
+            yapistir: bos,
+            tus: (_) {},
+            basKonus: (_) {},
+            konum: (_, _) {},
+            fare: (_) {},
+            kaydir: (_) {},
+          ),
+        ),
+      ),
+    );
+    expect(t.takeException(), isNull);
+    expect(find.byType(ErrorWidget), findsNothing);
+  });
+}
