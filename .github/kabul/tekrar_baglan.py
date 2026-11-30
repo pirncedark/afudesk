@@ -165,7 +165,10 @@ for tur in range(1, TUR + 1):
     yaz(parola)
     adb("shell", "input", "keyevent", "KEYCODE_BACK")  # klavyeyi kapat
     time.sleep(1)
-    bekle_ve_dokun(r"^Bağlan$")
+    if not bekle_ve_dokun(r"Bağlan", sinif="Button"):
+        log(f"tur {tur}: Bağlan düğmesi yok")
+        kaydet(f"dugme_yok_tur{tur}")
+        break
     # Oturum: host BAGLANDI yazana ya da ekranda hata görünene kadar bekle.
     bitis, hata = time.time() + 40, None
     while time.time() < bitis and baglandi_sayisi() == once:
