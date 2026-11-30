@@ -41,10 +41,25 @@ def merkez(d):
     return (x1 + x2) // 2, (y1 + y2) // 2
 
 
-def bekle_ve_dokun(desen, sure=20, sinif=None):
+def sistem_penceresi_kapat(agac):
+    """Emülatörün 'yanıt vermiyor' penceresi uygulamanın önüne geçerse 'Wait' ile kapat."""
+    for d, yazi in dugumler(agac):
+        if re.search(r"isn't responding|yanıt vermiyor", yazi):
+            for d2, y2 in dugumler(agac):
+                if re.fullmatch(r"(Wait|Bekle)", y2.strip()):
+                    x, y = merkez(d2)
+                    adb("shell", "input", "tap", str(x), str(y))
+                    time.sleep(1)
+                    return True
+    return False
+
+
+def bekle_ve_dokun(desen, sure=45, sinif=None):
     bitis = time.time() + sure
     while time.time() < bitis:
         agac = ekran_agaci()
+        if agac is not None and sistem_penceresi_kapat(agac):
+            continue
         if agac is not None:
             for d, yazi in dugumler(agac):
                 if re.search(desen, yazi) and (sinif is None or sinif in d.get("class", "")):
@@ -119,7 +134,7 @@ adb("uninstall", P)
 adb("install", APK)
 adb("logcat", "-c")
 adb("shell", "monkey", "-p", P, "-c", "android.intent.category.LAUNCHER", "1")
-time.sleep(8)
+time.sleep(15)
 
 basarili, onceki = 0, None
 for tur in range(1, TUR + 1):
@@ -127,6 +142,7 @@ for tur in range(1, TUR + 1):
     kod, parola = onceki = kod_al(onceki)
     if not bekle_ve_dokun(r"Kodla bağlantı"):
         log(f"tur {tur}: 'Kodla bağlantı' bulunamadı")
+        kaydet(f"bulunamadi_tur{tur}")
         break
     time.sleep(2)
     if tur == 1:
