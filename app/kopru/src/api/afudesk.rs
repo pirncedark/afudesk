@@ -15,7 +15,7 @@ use std::{
     },
 };
 
-fn rt() -> &'static tokio::runtime::Runtime {
+pub(super) fn rt() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
@@ -85,7 +85,7 @@ pub struct KayitliCihaz {
 
 static ACIK_KIMLIKLER: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn kayitlar() -> guvenilen::Kayitlar {
+pub(super) fn kayitlar() -> guvenilen::Kayitlar {
     veri()
         .map(|v| guvenilen::oku(&guvenilen::kayit_yolu(&v)))
         .unwrap_or_default()

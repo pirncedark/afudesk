@@ -282,6 +282,15 @@ pub fn stream_argumanlari(
     arglar.push(ayar.codec.cli_degeri().to_string());
     arglar.push("--display-mode".to_string());
     arglar.push(ayar.ekran_modu.cli_degeri().to_string());
+    arglar.push("--audio-config".to_string());
+    arglar.push(
+        if ayar.surround {
+            "5.1-surround"
+        } else {
+            "stereo"
+        }
+        .to_string(),
+    );
 
     if ayar.coklu_kumanda {
         arglar.push("--multi-controller".to_string());
@@ -443,34 +452,7 @@ pub fn varsayilan_sunshine_conf_yolu() -> Option<PathBuf> {
 }
 
 pub fn sunshine_origin_denetle_metin(icerik: &str) -> Result<(), OyunHata> {
-    let mut son_deger: Option<String> = None;
-
-    for (indeks, ham_satir) in icerik.lines().enumerate() {
-        let satir = if indeks == 0 {
-            ham_satir.trim_start_matches('\u{feff}').trim()
-        } else {
-            ham_satir.trim()
-        };
-        if satir.is_empty() || satir.starts_with('#') || satir.starts_with(';') {
-            continue;
-        }
-        let Some((anahtar, ham_deger)) = satir.split_once('=') else {
-            continue;
-        };
-        if anahtar.trim().eq_ignore_ascii_case("origin_web_ui_allowed") {
-            let deger = ham_deger
-                .split(['#', ';'])
-                .next()
-                .unwrap_or("")
-                .trim()
-                .trim_matches('"')
-                .trim_matches('\'')
-                .trim();
-            son_deger = Some(deger.to_ascii_lowercase());
-        }
-    }
-
-    if son_deger.as_deref() == Some("pc") {
+    if super::sunshine::yalniz_yerel(icerik) {
         Ok(())
     } else {
         Err(OyunHata::YonetimPaneliDisaAcik)
@@ -550,6 +532,8 @@ fn test_varsayilan_1080p60_cli_argumanlari() {
             "auto",
             "--display-mode",
             "fullscreen",
+            "--audio-config",
+            "stereo",
             "--multi-controller",
         ]
     );
@@ -617,6 +601,7 @@ fn test_yuksek_profil_4k120_hevc_argumanlari() {
         codec: Codec::Hevc,
         ekran_modu: EkranModu::Borderless,
         coklu_kumanda: true,
+        surround: true,
     };
     let args = stream_argumanlari("127.0.0.1", "Desktop", &ayar).expect("gecerli 4K120 ayar");
     let beklenen_parca = [
@@ -629,10 +614,14 @@ fn test_yuksek_profil_4k120_hevc_argumanlari() {
         "HEVC",
         "--display-mode",
         "borderless",
+        "--audio-config",
+        "5.1-surround",
     ];
-    let eslesti = args
-        .windows(beklenen_parca.len())
-        .any(|w| w.iter().map(String::as_str).eq(beklenen_parca.iter().copied()));
+    let eslesti = args.windows(beklenen_parca.len()).any(|w| {
+        w.iter()
+            .map(String::as_str)
+            .eq(beklenen_parca.iter().copied())
+    });
     assert!(eslesti, "beklenen 4K120 parcasi bulunamadi: {args:?}");
 
     // 1440p + AV1 + H.264 + coklu kumanda kapali
@@ -643,6 +632,7 @@ fn test_yuksek_profil_4k120_hevc_argumanlari() {
         codec: Codec::Av1,
         ekran_modu: EkranModu::Windowed,
         coklu_kumanda: false,
+        surround: false,
     };
     let qhd_args = stream_argumanlari("127.0.0.1", "Desktop", &qhd_av1).unwrap();
     assert!(qhd_args.contains(&"--1440".to_string()));
@@ -658,7 +648,7 @@ fn test_yuksek_profil_4k120_hevc_argumanlari() {
         .unwrap()
         .contains(&"H.264".to_string()));
 
-    // FPS (10-480) ve bitrate (500-500000) aralik korumalari
+    // Desteklenen FPS ve bitrate (500-500000) aralıkları.
     let dusuk_fps = OyunAyar {
         fps: 9,
         ..OyunAyar::varsayilan()
@@ -691,6 +681,37 @@ fn test_yuksek_profil_4k120_hevc_argumanlari() {
         stream_argumanlari("127.0.0.1", "Desktop", &yuksek_bitrate),
         Err(OyunHata::GecersizGirdi(_))
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn test_oyun_ayari_dogrulama_ve_ozel_cozunurluk() {
+    use super::Cozunurluk;
+    let mut ayar = OyunAyar::default();
+    for fps in [30, 60, 90, 120, 144] {
+        ayar.fps = fps;
+        assert!(ayar.dogrula().is_ok());
+    }
+    for fps in [0, 24, 45, 75, 100, 143, 240] {
+        ayar.fps = fps;
+        assert!(ayar.dogrula().is_err());
+    }
+    ayar.fps = 60;
+    for (genislik, yukseklik) in [(319, 720), (1280, 239), (15361, 720), (1280, 8641)] {
+        ayar.cozunurluk = Cozunurluk::Ozel {
+            genislik,
+            yukseklik,
+        };
+        assert!(ayar.dogrula().is_err());
+    }
+    ayar.cozunurluk = Cozunurluk::Ozel {
+        genislik: 1920,
+        yukseklik: 1200,
+    };
+    let args = stream_argumanlari("oyun-pc", "Desktop", &ayar).unwrap();
+    assert!(args
+        .windows(2)
+        .any(|cift| cift == ["--resolution", "1920x1200"]));
 }
 
 #[cfg(test)]

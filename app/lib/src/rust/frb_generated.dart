@@ -5,6 +5,7 @@
 
 import 'api/afudesk.dart';
 import 'api/google.dart';
+import 'api/oyun.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -70,7 +71,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1899391726;
+  int get rustContentHash => 305361080;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -166,9 +167,9 @@ abstract class RustLibApi extends BaseApi {
 
   bool crateApiAfudeskIzleyiciSesDestegi();
 
-  bool crateApiAfudeskIzleyiciSesSurucuYok();
-
   bool crateApiAfudeskIzleyiciSesHostEski();
+
+  bool crateApiAfudeskIzleyiciSesSurucuYok();
 
   void crateApiAfudeskIzleyiciYenidenBaglan();
 
@@ -183,6 +184,27 @@ abstract class RustLibApi extends BaseApi {
   void crateApiAfudeskKayitliYenidenAdla({
     required String kimlik,
     required String ad,
+  });
+
+  Future<String?> crateApiOyunOyunBaslat({
+    required String hedef,
+    required int genislik,
+    required int yukseklik,
+    required int fps,
+    required String codec,
+    int? bitrateKbps,
+    required bool surround,
+  });
+
+  Future<OyunBilgi> crateApiOyunOyunDurum();
+
+  Future<String?> crateApiOyunOyunEslesmeAc();
+
+  Future<String?> crateApiOyunSunshinePin({
+    required String kullanici,
+    required String parola,
+    required String pin,
+    required String cihaz,
   });
 
   String crateApiAfudeskSurum();
@@ -955,34 +977,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "izleyici_ses_destegi", argNames: []);
 
   @override
-  bool crateApiAfudeskIzleyiciSesSurucuYok() {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_bool,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiAfudeskIzleyiciSesSurucuYokConstMeta,
-        argValues: [],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiAfudeskIzleyiciSesSurucuYokConstMeta =>
-      const TaskConstMeta(debugName: "izleyici_ses_surucu_yok", argNames: []);
-
-  @override
   bool crateApiAfudeskIzleyiciSesHostEski() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -999,12 +999,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "izleyici_ses_host_eski", argNames: []);
 
   @override
-  void crateApiAfudeskIzleyiciYenidenBaglan() {
+  bool crateApiAfudeskIzleyiciSesSurucuYok() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAfudeskIzleyiciSesSurucuYokConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAfudeskIzleyiciSesSurucuYokConstMeta =>
+      const TaskConstMeta(debugName: "izleyici_ses_surucu_yok", argNames: []);
+
+  @override
+  void crateApiAfudeskIzleyiciYenidenBaglan() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1026,7 +1048,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 29)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1051,7 +1073,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 30,
             port: port_,
           );
         },
@@ -1075,7 +1097,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_kayitli_cihaz,
@@ -1098,7 +1120,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(kimlik, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1125,7 +1147,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(kimlik, serializer);
           sse_encode_String(ad, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1145,12 +1167,164 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<String?> crateApiOyunOyunBaslat({
+    required String hedef,
+    required int genislik,
+    required int yukseklik,
+    required int fps,
+    required String codec,
+    int? bitrateKbps,
+    required bool surround,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(hedef, serializer);
+          sse_encode_u_32(genislik, serializer);
+          sse_encode_u_32(yukseklik, serializer);
+          sse_encode_u_32(fps, serializer);
+          sse_encode_String(codec, serializer);
+          sse_encode_opt_box_autoadd_u_32(bitrateKbps, serializer);
+          sse_encode_bool(surround, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 34,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiOyunOyunBaslatConstMeta,
+        argValues: [
+          hedef,
+          genislik,
+          yukseklik,
+          fps,
+          codec,
+          bitrateKbps,
+          surround,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOyunOyunBaslatConstMeta => const TaskConstMeta(
+    debugName: "oyun_baslat",
+    argNames: [
+      "hedef",
+      "genislik",
+      "yukseklik",
+      "fps",
+      "codec",
+      "bitrateKbps",
+      "surround",
+    ],
+  );
+
+  @override
+  Future<OyunBilgi> crateApiOyunOyunDurum() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 35,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_oyun_bilgi,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiOyunOyunDurumConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOyunOyunDurumConstMeta =>
+      const TaskConstMeta(debugName: "oyun_durum", argNames: []);
+
+  @override
+  Future<String?> crateApiOyunOyunEslesmeAc() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 36,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiOyunOyunEslesmeAcConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOyunOyunEslesmeAcConstMeta =>
+      const TaskConstMeta(debugName: "oyun_eslesme_ac", argNames: []);
+
+  @override
+  Future<String?> crateApiOyunSunshinePin({
+    required String kullanici,
+    required String parola,
+    required String pin,
+    required String cihaz,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(kullanici, serializer);
+          sse_encode_String(parola, serializer);
+          sse_encode_String(pin, serializer);
+          sse_encode_String(cihaz, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 37,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiOyunSunshinePinConstMeta,
+        argValues: [kullanici, parola, pin, cihaz],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOyunSunshinePinConstMeta => const TaskConstMeta(
+    debugName: "sunshine_pin",
+    argNames: ["kullanici", "parola", "pin", "cihaz"],
+  );
+
+  @override
   String crateApiAfudeskSurum() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 38)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1173,7 +1347,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(yol, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 39)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1222,9 +1396,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as bool;
+  }
+
+  @protected
   GirdiOlayi dco_decode_box_autoadd_girdi_olayi(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_girdi_olayi(raw);
+  }
+
+  @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
   }
 
   @protected
@@ -1357,6 +1543,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  String? dco_decode_opt_String(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_String(raw);
+  }
+
+  @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_bool(raw);
+  }
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
+  }
+
+  @protected
+  OyunBilgi dco_decode_oyun_bilgi(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return OyunBilgi(
+      moonlightKurulu: dco_decode_bool(arr[0]),
+      sunshineKurulu: dco_decode_bool(arr[1]),
+      sunshineYerel: dco_decode_bool(arr[2]),
+      sunshineSurum: dco_decode_opt_String(arr[3]),
+      servisCalisiyor: dco_decode_opt_box_autoadd_bool(arr[4]),
+      kodlayicilar: dco_decode_list_String(arr[5]),
+    );
+  }
+
+  @protected
   int dco_decode_u_16(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -1423,9 +1643,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bool(deserializer));
+  }
+
+  @protected
   GirdiOlayi sse_decode_box_autoadd_girdi_olayi(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_girdi_olayi(deserializer));
+  }
+
+  @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_u_32(deserializer));
   }
 
   @protected
@@ -1608,6 +1840,58 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_bool(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_u_32(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  OyunBilgi sse_decode_oyun_bilgi(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_moonlightKurulu = sse_decode_bool(deserializer);
+    var var_sunshineKurulu = sse_decode_bool(deserializer);
+    var var_sunshineYerel = sse_decode_bool(deserializer);
+    var var_sunshineSurum = sse_decode_opt_String(deserializer);
+    var var_servisCalisiyor = sse_decode_opt_box_autoadd_bool(deserializer);
+    var var_kodlayicilar = sse_decode_list_String(deserializer);
+    return OyunBilgi(
+      moonlightKurulu: var_moonlightKurulu,
+      sunshineKurulu: var_sunshineKurulu,
+      sunshineYerel: var_sunshineYerel,
+      sunshineSurum: var_sunshineSurum,
+      servisCalisiyor: var_servisCalisiyor,
+      kodlayicilar: var_kodlayicilar,
+    );
+  }
+
+  @protected
   int sse_decode_u_16(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint16();
@@ -1692,12 +1976,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_girdi_olayi(
     GirdiOlayi self,
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_girdi_olayi(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self, serializer);
   }
 
   @protected
@@ -1820,6 +2116,47 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
     serializer.buffer.putUint8List(self);
+  }
+
+  @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_String(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_bool(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_u_32(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_oyun_bilgi(OyunBilgi self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.moonlightKurulu, serializer);
+    sse_encode_bool(self.sunshineKurulu, serializer);
+    sse_encode_bool(self.sunshineYerel, serializer);
+    sse_encode_opt_String(self.sunshineSurum, serializer);
+    sse_encode_opt_box_autoadd_bool(self.servisCalisiyor, serializer);
+    sse_encode_list_String(self.kodlayicilar, serializer);
   }
 
   @protected

@@ -3,6 +3,7 @@ package com.afu.afudesk
 import android.os.Build
 import android.os.Bundle
 import android.content.ClipboardManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -200,8 +201,30 @@ class MainActivity : FlutterActivity() {
         super.onPause()
     }
 
+    private fun moonlightIntent(): Intent? =
+        packageManager.getLaunchIntentForPackage("com.limelight")
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "afudesk/oyun")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "kurulu" -> result.success(moonlightIntent() != null)
+                    "baslat" -> {
+                        val baslat = moonlightIntent()
+                        val acildi = if (baslat == null) false else try {
+                            startActivity(baslat)
+                            true
+                        } catch (_: ActivityNotFoundException) {
+                            false
+                        } catch (_: SecurityException) {
+                            false
+                        }
+                        result.success(acildi)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         gorselKanal = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "afudesk/gorsel").also { kanal ->
             kanal.setMethodCallHandler { call, result ->
                 if (call.method == "bekleyenleriAl") {

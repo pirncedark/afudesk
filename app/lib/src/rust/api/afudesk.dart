@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `host_adresleri`, `host_dto`, `host_komut`, `izleyici_pompala`, `kayitlar`, `rt`, `terminal_komutu`, `veri`
+// These functions are ignored because they are not marked as `pub`: `host_adresleri`, `host_dto`, `host_komut`, `izleyici_kilidi`, `izleyici_pompala`, `kayitlar`, `rt`, `terminal_komutu`, `veri`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Uygulama açılışında çağrılır: kimlik ve kayıtlı cihazlar bu klasörde saklanır.
@@ -118,6 +118,7 @@ bool izleyiciSesDestegi() =>
 bool izleyiciSesSurucuYok() =>
     RustLib.instance.api.crateApiAfudeskIzleyiciSesSurucuYok();
 
+/// Whether the connected PC predates phone microphone support.
 bool izleyiciSesHostEski() =>
     RustLib.instance.api.crateApiAfudeskIzleyiciSesHostEski();
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../bilesenler/afu_uygulamalar.dart';
@@ -8,6 +9,7 @@ import '../tema.dart';
 import 'baglan.dart';
 import 'baglanti_ver.dart';
 import 'oturum.dart';
+import 'oyun_modu.dart';
 
 /// Ana ekran: iki büyük seçenek, kayıtlı cihazlar ve Afu uygulamaları.
 class AnaSayfa extends StatefulWidget {
@@ -126,54 +128,83 @@ class _AnaSayfaDurum extends State<AnaSayfa> {
         const SizedBox(height: 8),
         for (final (i, c) in _kayitli.indexed)
           Card(
-            child: ListTile(
-              leading: const Icon(Icons.computer_rounded, color: Renk.vurgu),
-              title: Wrap(
-                spacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(c.ad, key: Key('kayitli_ad_$i')),
-                  if (_acik.contains(c.kimlik))
-                    Row(
-                      key: Key('kayitli_acik_$i'),
-                      mainAxisSize: MainAxisSize.min,
-                      children: const [
-                        Icon(Icons.circle, color: Colors.green, size: 8),
-                        SizedBox(width: 4),
-                        Text(
-                          'Açık',
-                          style: TextStyle(color: Colors.green, fontSize: 12),
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(
+                    Icons.computer_rounded,
+                    color: Renk.vurgu,
+                  ),
+                  title: Wrap(
+                    spacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(c.ad, key: Key('kayitli_ad_$i')),
+                      if (_acik.contains(c.kimlik))
+                        Row(
+                          key: Key('kayitli_acik_$i'),
+                          mainAxisSize: MainAxisSize.min,
+                          children: const [
+                            Icon(Icons.circle, color: Colors.green, size: 8),
+                            SizedBox(width: 4),
+                            Text(
+                              'Açık',
+                              style: TextStyle(
+                                color: Colors.green,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                ],
-              ),
-              subtitle: Text(
-                'Son bağlanma: ${goreliZaman(c.sonGorulme)}${c.ad != c.asilAd ? ' · ${c.asilAd}' : ''}',
-              ),
-              trailing: Wrap(
-                spacing: 6,
-                children: [
-                  IconButton(
-                    key: Key('kayitli_adla_$i'),
-                    tooltip: 'Adını değiştir',
-                    onPressed: () => _adla(c),
-                    icon: const Icon(Icons.edit_outlined),
+                    ],
                   ),
-                  TextButton(
-                    key: Key('kayitli_unut_$i'),
-                    onPressed: () => _unut(c),
-                    child: const Text('Unut'),
+                  subtitle: Text(
+                    'Son bağlanma: ${goreliZaman(c.sonGorulme)}${c.ad != c.asilAd ? ' · ${c.asilAd}' : ''}',
                   ),
-                  FilledButton(
-                    key: Key('kayitli_baglan_$i'),
-                    onPressed: () => _git(
-                      OturumSayfasi(motor: motor, kayitliKimlik: c.kimlik),
-                    ),
-                    child: const Text('Bağlan'),
+                  trailing: Wrap(
+                    spacing: 6,
+                    children: [
+                      IconButton(
+                        key: Key('kayitli_adla_$i'),
+                        tooltip: 'Adını değiştir',
+                        onPressed: () => _adla(c),
+                        icon: const Icon(Icons.edit_outlined),
+                      ),
+                      TextButton(
+                        key: Key('kayitli_unut_$i'),
+                        onPressed: () => _unut(c),
+                        child: const Text('Unut'),
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                  child: Wrap(
+                    spacing: 8,
+                    children: [
+                      FilledButton(
+                        key: Key('kayitli_baglan_$i'),
+                        onPressed: () => _git(
+                          OturumSayfasi(motor: motor, kayitliKimlik: c.kimlik),
+                        ),
+                        child: const Text('Masaüstü'),
+                      ),
+                      OutlinedButton(
+                        key: Key('kayitli_oyun_$i'),
+                        onPressed: () => _git(
+                          OyunModuSayfasi(
+                            hedef: c.kimlik,
+                            ad: c.ad,
+                            cevrimici: _acik.contains(c.kimlik),
+                          ),
+                        ),
+                        child: const Text('Oyun modu'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
       ],
@@ -185,6 +216,7 @@ class _AnaSayfaDurum extends State<AnaSayfa> {
     return Scaffold(
       appBar: AppBar(
         actions: [
+          const SunshineDugmesi(),
           IconButton(
             tooltip: 'Ayarlar',
             onPressed: () => Navigator.pushNamed(context, '/ayarlar'),
@@ -240,8 +272,7 @@ class _AnaSayfaDurum extends State<AnaSayfa> {
                         anahtar: const Key('secenek_baglan'),
                         simge: Icons.cast_connected_rounded,
                         baslik: 'Bağlan',
-                        aciklama:
-                            'Sana gönderilen kodu ve parolayı gir, karşı tarafın ekranına bağlan.',
+                        aciklama: 'Sana gönderilen kodu ve parolayı gir, karşı tarafın ekranına bağlan.',
                         onTap: () => _git(BaglanSayfasi(motor: motor)),
                       ),
                     ];

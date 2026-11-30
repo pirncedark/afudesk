@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../tema.dart';
+import '../sayfalar/oyun_modu.dart';
 import '../bilesenler/guncelle_karti.dart';
 import 'hesap_servisi.dart';
 import 'google_hatasi.dart';
@@ -111,6 +112,7 @@ class _HesapSayfasiDurum extends State<HesapSayfasi> {
               : 'Bilgisayarlarım',
         ),
         actions: [
+          const SunshineDugmesi(),
           if (hesap != null)
             IconButton(
               tooltip: _ayarlar ? 'Bilgisayarlarım' : 'Hesap cihazları',
@@ -131,9 +133,12 @@ class _HesapSayfasiDurum extends State<HesapSayfasi> {
             child: ListView(
               padding: const EdgeInsets.all(24),
               children: [
-                if (servis is GercekHesapServisi && (servis as GercekHesapServisi).durum != null)
-                  Semantics(liveRegion: true,
-                    child: Text((servis as GercekHesapServisi).durum!)),
+                if (servis is GercekHesapServisi &&
+                    (servis as GercekHesapServisi).durum != null)
+                  Semantics(
+                    liveRegion: true,
+                    child: Text((servis as GercekHesapServisi).durum!),
+                  ),
                 if (_hata != null)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 16),
@@ -202,28 +207,62 @@ class _HesapSayfasiDurum extends State<HesapSayfasi> {
                     ),
                   for (final cihaz in _cihazlar)
                     Card(
-                      child: ListTile(
-                        leading: Icon(
-                          Icons.circle,
-                          size: 12,
-                          color: cihaz.cevrimici ? Renk.basari : Renk.soluk,
-                        ),
-                        title: Text(cihaz.ad),
-                        subtitle: Text(
-                          cihaz.cevrimici ? 'Çevrimiçi' : 'Çevrimdışı',
-                        ),
-                        enabled: cihaz.cevrimici && !_mesgul,
-                        trailing: TextButton(
-                          onPressed: cihaz.cevrimici && !_mesgul
-                              ? () => _yap(
-                                  () => _baglan(cihaz, terminalleBasla: true),
-                                )
-                              : null,
-                          child: const Text('Terminal'),
-                        ),
-                        onTap: cihaz.cevrimici && !_mesgul
-                            ? () => _yap(() => _baglan(cihaz))
-                            : null,
+                      child: Column(
+                        children: [
+                          ListTile(
+                            leading: Icon(
+                              Icons.circle,
+                              size: 12,
+                              color: cihaz.cevrimici ? Renk.basari : Renk.soluk,
+                            ),
+                            title: Text(cihaz.ad),
+                            subtitle: Text(
+                              cihaz.cevrimici ? 'Çevrimiçi' : 'Çevrimdışı',
+                            ),
+                            enabled: cihaz.cevrimici && !_mesgul,
+                            trailing: TextButton(
+                              onPressed: cihaz.cevrimici && !_mesgul
+                                  ? () => _yap(
+                                      () =>
+                                          _baglan(cihaz, terminalleBasla: true),
+                                    )
+                                  : null,
+                              child: const Text('Terminal'),
+                            ),
+                            onTap: cihaz.cevrimici && !_mesgul
+                                ? () => _yap(() => _baglan(cihaz))
+                                : null,
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                            child: Wrap(
+                              spacing: 8,
+                              children: [
+                                FilledButton(
+                                  onPressed: cihaz.cevrimici && !_mesgul
+                                      ? () => _yap(() => _baglan(cihaz))
+                                      : null,
+                                  child: const Text('Masaüstü'),
+                                ),
+                                OutlinedButton(
+                                  onPressed: cihaz.cevrimici && !_mesgul
+                                      ? () => Navigator.push(
+                                          context,
+                                          MaterialPageRoute<void>(
+                                            builder: (_) => OyunModuSayfasi(
+                                              hedef: cihaz.id,
+                                              ad: cihaz.ad,
+                                              cevrimici: cihaz.cevrimici,
+                                            ),
+                                          ),
+                                        )
+                                      : null,
+                                  child: const Text('Oyun modu'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   TextButton(
