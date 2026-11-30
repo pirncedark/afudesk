@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: ["fix/beyaz-ekran-1.10.20", "835b198"]
+        ref: ["fix/beyaz-ekran-1.10.20", "feat/yeni-terminal-tam-ekran"]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,7 +30,7 @@ jobs:
           fetch-depth: 0
       - name: Test dosyalarını yeni daldan al
         shell: pwsh
-        run: git checkout origin/fix/beyaz-ekran-1.10.20 -- app/integration_test/ekran_goruntusu_test.dart app/test/sahte_motor.dart app/test_driver/integration_test.dart
+        run: git checkout origin/fix/beyaz-ekran-1.10.20 -- app/integration_test/oturum_profile_test.dart app/test/oturum_yasam_dongusu_test.dart app/test/sahte_motor.dart app/test_driver/integration_test.dart
       - uses: ilammy/msvc-dev-cmd@v1
       - uses: dtolnay/rust-toolchain@stable
       - uses: subosito/flutter-action@v2
@@ -39,24 +39,24 @@ jobs:
           channel: stable
       - name: Profile modda oturum ekranları
         id: drive
-        continue-on-error: ${{ matrix.ref == '835b198' }}
+        continue-on-error: ${{ matrix.ref == 'feat/yeni-terminal-tam-ekran' }}
         working-directory: app
         shell: pwsh
         run: |
           flutter pub get
-          flutter drive --profile -d windows --driver=test_driver/integration_test.dart --target=integration_test/ekran_goruntusu_test.dart 2>&1 | Tee-Object drive.log
+          flutter drive --profile -d windows --driver=test_driver/integration_test.dart --target=integration_test/oturum_profile_test.dart 2>&1 | Tee-Object drive.log
           exit $LASTEXITCODE
       - name: Sonuç
         shell: pwsh
         run: |
           "ref=${{ matrix.ref }} sonuc=${{ steps.drive.outcome }}"
-          Select-String app/drive.log -Pattern 'debugDisposed|StateError|EXCEPTION|All tests passed|Some tests failed' | Select -First 10 | % { $_.Line }
+          Select-String app/drive.log -Pattern 'EKRAN|debugDisposed|StateError|EXCEPTION|All tests passed|Some tests failed' | Select -First 10 | % { $_.Line }
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ekranlar-${{ matrix.ref == '835b198' && 'v1.10.19' || 'v1.10.20' }}
+          name: ekranlar-${{ matrix.ref == 'feat/yeni-terminal-tam-ekran' && 'v1.10.19' || 'v1.10.20' }}
           path: |
-            docs/ekranlar/
+            docs/ekranlar_profile/
             app/drive.log
 
   ekran:
