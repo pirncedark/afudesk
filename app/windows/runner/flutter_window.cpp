@@ -215,6 +215,9 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // Ozel baslik: cerceve hesabi Flutter'a gitmeden dogrudan taban sinifta.
+  if (message == WM_NCCALCSIZE || message == WM_NCHITTEST)
+    return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
   if (message == WM_TIMER && wparam == kShowFallback) {
     KillTimer(hwnd, kShowFallback);
     // Same rule as the first-frame callback: only --arka-plan keeps the window hidden.

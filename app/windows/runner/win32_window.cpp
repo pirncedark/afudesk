@@ -172,6 +172,10 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
   ApplyGloryGlassCaption(window);
+  // Baslik kaldirma (WM_NCCALCSIZE) hemen uygulansin.
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
 
   return OnCreate();
 }
