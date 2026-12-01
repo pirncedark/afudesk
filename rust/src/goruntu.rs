@@ -196,8 +196,7 @@ pub struct Birlestirici {
     /// Her döşemeye en son uygulanan kare sırası: kareler bağımsız akışlardan
     /// sırasız gelebilir; eski kare yeni içeriğin üstüne yazamaz.
     doseme_sira: std::collections::HashMap<(u32, u32), u64>,
-    /// Geçerli tamponun boyutunu belirleyen karenin sırası (boyut nesli): daha eski
-    /// sıralı farklı boyutlu kare, çözünürlük değişiminden sonra gelen eski karedir.
+    /// Bu boyutta kabul edilen en yeni sıra, geciken farklı boyutlu kareleri eler.
     boyut_sira: u64,
 }
 
@@ -283,6 +282,7 @@ impl Birlestirici {
                 }
             }
         }
+        self.boyut_sira = self.boyut_sira.max(k.sira);
         Ok(())
     }
 }
@@ -383,6 +383,21 @@ mod testler {
         let mut b = Birlestirici::default();
         b.uygula(&kare).unwrap();
         assert_eq!((b.goruntu.genislik, b.goruntu.yukseklik), (192, 64));
+    }
+
+    #[test]
+    fn geciken_ara_boyut_son_kareyi_degistirmez() {
+        let mut k = Kodlayici::new(80);
+        let ilk = k.kodla(&deneme_goruntu(64, 64, 20)).unwrap().unwrap();
+        let ara = k.kodla(&deneme_goruntu(96, 64, 40)).unwrap().unwrap();
+        let son = k.kodla(&deneme_goruntu(64, 64, 60)).unwrap().unwrap();
+        let mut b = Birlestirici::default();
+        b.uygula(&ilk).unwrap();
+        b.uygula(&son).unwrap();
+        let beklenen = b.goruntu.rgba.clone();
+        b.uygula(&ara).unwrap();
+        assert_eq!(b.goruntu.genislik, 64);
+        assert_eq!(b.goruntu.rgba, beklenen);
     }
 
     #[test]

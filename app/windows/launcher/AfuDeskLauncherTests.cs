@@ -657,6 +657,65 @@ namespace AfuDeskLauncherTests
             }
         }
 
+        private static void Test_BackupFailureLeavesInstallationUntouched()
+        {
+            string temp = CreateTempDir();
+            try
+            {
+                string src = Directory.CreateDirectory(Path.Combine(temp, "src")).FullName;
+                string target = Directory.CreateDirectory(Path.Combine(temp, "target")).FullName;
+                string backup = Directory.CreateDirectory(Path.Combine(temp, "backup")).FullName;
+                string exe = Path.Combine(target, "afudesk.exe");
+                File.WriteAllText(exe, "installed");
+                File.WriteAllText(Path.Combine(src, "afudesk.exe"), "update");
+                File.WriteAllText(Path.Combine(backup, "afudesk.exe"), "partial");
+                using (new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    bool failed = false;
+                    try { UpdateApplier.ApplyDirectoryWithRollback(src, target, backup); }
+                    catch (IOException) { failed = true; }
+                    AssertTrue(failed, "Backup should fail before apply");
+                }
+                AssertTrue(UpdateApplier.CompletePendingRestore(target) == 0, "No pending restore");
+                AssertEquals("installed", File.ReadAllText(exe), "Incomplete backup was never published");
+            }
+            finally { DeleteDirSafe(temp); }
+        }
+
+        private static void Test_PendingRestoreBlocksCheckUntilUnlocked()
+        {
+            string target = CreateTempDir();
+            try
+            {
+                string pending = Directory.CreateDirectory(Path.Combine(target, UpdateApplier.PendingRestoreDirName)).FullName;
+                string dll = Path.Combine(target, "data.dll");
+                File.WriteAllText(Path.Combine(pending, "data.dll"), "original");
+                File.WriteAllText(dll, "failed update");
+                int requests = 0;
+                using (var server = new LocalHttpServer(path =>
+                {
+                    Interlocked.Increment(ref requests);
+                    return new LocalHttpServer.HttpResult(500, "text/plain", new byte[0]);
+                }))
+                {
+                    var service = new LauncherService(new LauncherOptions { AppDir = target, ApiUrl = server.BaseUrl });
+                    using (new FileStream(dll, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        bool deferred = false;
+                        try { service.CheckAndUpdateOnce(false); }
+                        catch (IOException) { deferred = true; }
+                        AssertTrue(deferred && requests == 0, "Incomplete restore defers the update before download");
+                    }
+                    try { service.CheckAndUpdateOnce(false); }
+                    catch (WebException) { }
+                    AssertTrue(requests == 1, "Unlocked restore allows next update check");
+                    AssertEquals("original", File.ReadAllText(dll), "Pending file restored before check");
+                    AssertTrue(!Directory.Exists(pending), "Old restore cannot overwrite a future update");
+                }
+            }
+            finally { DeleteDirSafe(target); }
+        }
+
         private static void Test_VerifyPayloadVersion_RejectsMismatchAndUnreadable()
         {
             string temp = CreateTempDir();
@@ -932,6 +991,30 @@ namespace AfuDeskLauncherTests
             AssertEquals("--arka-plan \"hello world\"", custom.ForwardedArgs, "Forwarded args quoted properly");
         }
 
+        [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern IntPtr CommandLineToArgvW(string commandLine, out int count);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr memory);
+
+        private static void Test_ForwardedArgumentsRoundTrip()
+        {
+            string[] args = { @"C:\App Files\", "after", "", @"one\""two", @"three\\""four", "tab\there" };
+            string command = "app.exe " + Program.ParseOptions("C:\\App", args).ForwardedArgs;
+            int count;
+            IntPtr argv = CommandLineToArgvW(command, out count);
+            try
+            {
+                AssertTrue(argv != IntPtr.Zero && count == args.Length + 1, "Forwarded argument boundaries");
+                for (int i = 0; i < args.Length; i++)
+                {
+                    IntPtr value = System.Runtime.InteropServices.Marshal.ReadIntPtr(argv, (i + 1) * IntPtr.Size);
+                    AssertEquals(args[i], System.Runtime.InteropServices.Marshal.PtrToStringUni(value), "Forwarded argument " + i);
+                }
+            }
+            finally { LocalFree(argv); }
+        }
+
         private static void Test_ParseLatestRelease_RejectsUserinfoAndPathTraversalUrls()
         {
             string userinfoJson = @"{""tag_name"":""v1.10.25"",""draft"":false,""prerelease"":false,""assets"":[{""name"":""AfuDesk-windows-x64.zip"",""size"":100,""browser_download_url"":""https://github.com@evil.example/pirncedark/afudesk/releases/download/v1.10.25/AfuDesk-windows-x64.zip""},{""name"":""AfuDesk-windows-x64.zip.sha256"",""size"":91,""browser_download_url"":""https://github.com/pirncedark/afudesk/releases/download/v1.10.25/AfuDesk-windows-x64.zip.sha256""}]}";
@@ -1204,6 +1287,25 @@ namespace AfuDeskLauncherTests
                 DeleteDirSafe(appDir);
             }
         }
+        private static void Test_RunCheckOnce_ReturnsNonZeroOnErrorAndZeroOnSuccess()
+        {
+            string appDir = CreateTempDir();
+            try
+            {
+                File.WriteAllText(Path.Combine(appDir, "version.json"), "{\"version\":\"9.9.9\",\"last_check\":0}", Encoding.UTF8);
+                int status = 500;
+                using (var server = new LocalHttpServer(_ => status == 200
+                    ? new LocalHttpServer.HttpResult(200, "application/json", Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.0\",\"draft\":false,\"prerelease\":false,\"assets\":[]}"))
+                    : new LocalHttpServer.HttpResult(500, "text/plain", new byte[0])))
+                {
+                    var service = new LauncherService(new LauncherOptions { AppDir = appDir, ApiUrl = server.BaseUrl, ApiTimeoutMs = 3000 });
+                    AssertEquals("1", Program.RunCheckOnce(service).ToString(), "Failed check-once must return non-zero exit code");
+                    status = 200;
+                    AssertEquals("0", Program.RunCheckOnce(service).ToString(), "Successful check-once must return zero exit code");
+                }
+            }
+            finally { DeleteDirSafe(appDir); }
+        }
 
         public static int Main(string[] args)
         {
@@ -1220,6 +1322,9 @@ namespace AfuDeskLauncherTests
                 new KeyValuePair<string, Action>("ApplyDirectoryWithRollback_RestoresBackupOnPartialFailure", Test_ApplyDirectoryWithRollback_RestoresBackupOnPartialFailure),
                 new KeyValuePair<string, Action>("ApplyDirectoryWithRollback_RestoresLockedLauncherOnPartialFailure", Test_ApplyDirectoryWithRollback_RestoresLockedLauncherOnPartialFailure),
                 new KeyValuePair<string, Action>("ApplyDirectoryWithRollback_KeepsBackupWhenRestoreFails", Test_ApplyDirectoryWithRollback_KeepsBackupWhenRestoreFails),
+                new KeyValuePair<string, Action>("ForwardedArgumentsRoundTrip", Test_ForwardedArgumentsRoundTrip),
+                new KeyValuePair<string, Action>("PendingRestoreBlocksCheckUntilUnlocked", Test_PendingRestoreBlocksCheckUntilUnlocked),
+                new KeyValuePair<string, Action>("BackupFailureLeavesInstallationUntouched", Test_BackupFailureLeavesInstallationUntouched),
                 new KeyValuePair<string, Action>("VerifyPayloadVersion_RejectsMismatchAndUnreadable", Test_VerifyPayloadVersion_RejectsMismatchAndUnreadable),
                 new KeyValuePair<string, Action>("StopRunningFails_UpdateIsPostponed", Test_StopRunningFails_UpdateIsPostponed),
                 new KeyValuePair<string, Action>("PeriodicCheck_WhileAppRunning_DownloadsStopsReplacesAndRestarts", Test_PeriodicCheck_WhileAppRunning_DownloadsStopsReplacesAndRestarts),
@@ -1227,7 +1332,8 @@ namespace AfuDeskLauncherTests
                 new KeyValuePair<string, Action>("PeriodicCheck_StartAppThrowsOnceAfterUpdate_RecoversWithoutObjectDisposed", Test_PeriodicCheck_StartAppThrowsOnceAfterUpdate_RecoversWithoutObjectDisposed),
                 new KeyValuePair<string, Action>("OfflineOrHttp500_StillLaunchesExistingApp", Test_OfflineOrHttp500_StillLaunchesExistingApp),
                 new KeyValuePair<string, Action>("ConsecutiveUpdates_WhileLauncherOldLocked_Succeeds", Test_ConsecutiveUpdates_WhileLauncherOldLocked_Succeeds),
-                new KeyValuePair<string, Action>("SkipStartupCheck_CleansOldLauncherAndLaunchesWithoutApiCall", Test_SkipStartupCheck_CleansOldLauncherAndLaunchesWithoutApiCall)
+                new KeyValuePair<string, Action>("SkipStartupCheck_CleansOldLauncherAndLaunchesWithoutApiCall", Test_SkipStartupCheck_CleansOldLauncherAndLaunchesWithoutApiCall),
+                new KeyValuePair<string, Action>("RunCheckOnce_ReturnsNonZeroOnErrorAndZeroOnSuccess", Test_RunCheckOnce_ReturnsNonZeroOnErrorAndZeroOnSuccess)
             };
 
             int passed = 0;

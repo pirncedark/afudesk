@@ -121,16 +121,14 @@ fn bol(ad: &str) -> (&str, &str) {
     }
 }
 
+fn ad_adaylari(ad: &str) -> impl Iterator<Item = String> + '_ {
+    let (govde, uzanti) = bol(ad);
+    std::iter::once(ad.to_owned()).chain((1u64..).map(move |n| format!("{govde} ({n}){uzanti}")))
+}
+
 /// `ad` doluysa "ad (1).uzantı", "ad (2).uzantı"… ilk boş olanı döner.
 pub fn cakismasiz_ad(ad: &str, var_mi: impl Fn(&str) -> bool) -> String {
-    if !var_mi(ad) {
-        return ad.to_owned();
-    }
-    let (govde, uzanti) = bol(ad);
-    (1u32..)
-        .map(|n| format!("{govde} ({n}){uzanti}"))
-        .find(|a| !var_mi(a))
-        .expect("sonsuz aralık")
+    ad_adaylari(ad).find(|a| !var_mi(a)).expect("sonsuz aralık")
 }
 
 /// Yarım dosyanın boyuna göre devam noktası. Yarım dosya beklenenden büyükse
@@ -358,8 +356,7 @@ async fn al_ic(
 /// bir aktarım aynı adı almışsa sonraki numarayla denenir. Sonraki rename/copy bu
 /// yer tutucunun üzerine yazar.
 async fn hedef_ayir(klasor: &Path, ad: &str) -> std::io::Result<(String, PathBuf)> {
-    loop {
-        let aday = cakismasiz_ad(ad, |a| klasor.join(a).exists());
+    for aday in ad_adaylari(ad) {
         let yol = klasor.join(&aday);
         match tokio::fs::OpenOptions::new()
             .write(true)
@@ -372,6 +369,7 @@ async fn hedef_ayir(klasor: &Path, ad: &str) -> std::io::Result<(String, PathBuf
             Err(e) => return Err(e),
         }
     }
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
 /// Yalnız izin kontrolü ve SHA-256 doğrulaması tamamlandıktan sonra çağrılır.
@@ -394,11 +392,20 @@ async fn tamamla(
     let (son_ad, hedef) = hedef_ayir(klasor, ad).await?;
     if let Err(e) = tokio::fs::rename(yarim, &hedef).await {
         // İndirilenler ile yönlendirilmiş Masaüstü farklı diskte olabilir.
-        if e.kind() != std::io::ErrorKind::CrossesDevices && e.raw_os_error() != Some(17) {
+        let sonuc = if e.kind() == std::io::ErrorKind::CrossesDevices
+            || (cfg!(windows) && e.raw_os_error() == Some(17))
+        {
+            match tokio::fs::copy(yarim, &hedef).await {
+                Ok(_) => tokio::fs::remove_file(yarim).await,
+                Err(e) => Err(e),
+            }
+        } else {
+            Err(e)
+        };
+        if let Err(e) = sonuc {
+            let _ = tokio::fs::remove_file(&hedef).await;
             return Err(e.into());
         }
-        tokio::fs::copy(yarim, &hedef).await?;
-        tokio::fs::remove_file(yarim).await?;
     }
     Ok((son_ad, hedef))
 }
@@ -611,6 +618,46 @@ mod testler {
         std::fs::write(k.join("a.txt"), b"1").unwrap();
         assert_eq!(cakismasiz_ad("a.txt", |a| k.join(a).exists()), "a (1).txt");
         std::fs::remove_dir_all(&k).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(any(unix, windows))]
+    async fn kopuk_baglanti_sonraki_adi_secer() {
+        let k = tempfile::tempdir().unwrap();
+        let baglanti = k.path().join("a.txt");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("kayip", &baglanti).unwrap();
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_file("kayip", &baglanti) {
+            if e.raw_os_error() == Some(1314) {
+                eprintln!("Sembolik bağlantı oluşturma izni yok, test atlandı.");
+                return;
+            }
+            panic!("{e}");
+        }
+        let (ad, _) = hedef_ayir(k.path(), "a.txt").await.unwrap();
+        assert_eq!(ad, "a (1).txt");
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn kilitli_kaynak_hedefi_bos_birakir_ve_tekrar_denenebilir() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let k = tempfile::tempdir().unwrap();
+        let yarim = k.path().join("yarim");
+        std::fs::write(&yarim, b"icerik").unwrap();
+        let kilit = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&yarim)
+            .unwrap();
+        assert!(tamamla(&yarim, "a.txt", k.path(), k.path()).await.is_err());
+        assert!(!k.path().join("a.txt").exists());
+        assert_eq!(std::fs::read(&yarim).unwrap(), b"icerik");
+        drop(kilit);
+        let (ad, yol) = tamamla(&yarim, "a.txt", k.path(), k.path()).await.unwrap();
+        assert_eq!(ad, "a.txt");
+        assert_eq!(std::fs::read(yol).unwrap(), b"icerik");
     }
 
     #[tokio::test]

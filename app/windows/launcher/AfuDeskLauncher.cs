@@ -327,26 +327,44 @@ namespace AfuDeskLauncher
             string launcherOld = launcherTarget + ".old";
             string movedLauncherPath = null;
 
+            string pendingRoot = Path.Combine(targetDir, PendingRestoreDirName);
+            if (CompletePendingRestore(targetDir) != 0)
+            {
+                throw new IOException("Onceki guncellemenin geri yuklenmesi bekleniyor");
+            }
+
+            // Finish every backup before touching the installation. Incomplete
+            // copies remain in the private staging directory, never in pending.
+            foreach (string srcFile in files)
+            {
+                string rel = GetRelativePath(sourceDir, srcFile);
+                if (rel.Split(Path.DirectorySeparatorChar)[0].Equals(PendingRestoreDirName, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Paket geri yukleme dizinini iceriyor");
+                string dstFile = Path.Combine(targetDir, rel);
+                if (!File.Exists(dstFile)) continue;
+                string backupFile = Path.Combine(backupDir, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(backupFile));
+                File.Copy(dstFile, backupFile, true);
+            }
+
             try
             {
                 foreach (string srcFile in files)
                 {
                     string rel = GetRelativePath(sourceDir, srcFile);
                     string dstFile = Path.Combine(targetDir, rel);
-                    if (File.Exists(dstFile))
-                    {
-                        string backupFile = Path.Combine(backupDir, rel);
-                        Directory.CreateDirectory(Path.GetDirectoryName(backupFile));
-                        File.Copy(dstFile, backupFile, true);
-                    }
-                }
-
-                foreach (string srcFile in files)
-                {
-                    string rel = GetRelativePath(sourceDir, srcFile);
-                    string dstFile = Path.Combine(targetDir, rel);
                     Directory.CreateDirectory(Path.GetDirectoryName(dstFile));
                     bool existed = File.Exists(dstFile);
+
+                    // Publish the complete backup before the first destructive
+                    // operation. A locked target or full disk during rollback
+                    // can then leave the backup in its known recovery location.
+                    if (existed)
+                    {
+                        string pending = Path.Combine(pendingRoot, rel);
+                        Directory.CreateDirectory(Path.GetDirectoryName(pending));
+                        File.Move(Path.Combine(backupDir, rel), pending);
+                    }
 
                     if (existed && string.Equals(rel, "AfuDeskLauncher.exe", StringComparison.OrdinalIgnoreCase))
                     {
@@ -367,8 +385,11 @@ namespace AfuDeskLauncher
 
                     CopyWithRetry(srcFile, dstFile, doCopy);
                 }
+                // Commit all replacements with one same-volume directory rename.
+                if (Directory.Exists(pendingRoot))
+                    CommitPendingRestore(pendingRoot, backupDir);
             }
-            catch
+            catch (Exception applyError)
             {
                 foreach (string createdFile in created)
                 {
@@ -376,54 +397,21 @@ namespace AfuDeskLauncher
                 }
                 if (launcherMoved && movedLauncherPath != null && File.Exists(movedLauncherPath) && !File.Exists(launcherTarget))
                 {
-                    try { File.Move(movedLauncherPath, launcherTarget); }
+                    try
+                    {
+                        File.Move(movedLauncherPath, launcherTarget);
+                        TryDeleteFile(Path.Combine(pendingRoot, "AfuDeskLauncher.exe"));
+                    }
                     catch { }
                 }
-                if (Directory.Exists(backupDir))
-                {
-                    List<string> restoreFailed = new List<string>();
-                    foreach (string backupFile in Directory.GetFiles(backupDir, "*", SearchOption.AllDirectories))
-                    {
-                        string rel = GetRelativePath(backupDir, backupFile);
-                        if (launcherMoved && File.Exists(launcherTarget) &&
-                            string.Equals(rel, "AfuDeskLauncher.exe", StringComparison.OrdinalIgnoreCase))
-                        {
-                            continue;
-                        }
-                        string dstFile = Path.Combine(targetDir, rel);
-                        try
-                        {
-                            Directory.CreateDirectory(Path.GetDirectoryName(dstFile));
-                            CopyWithRetry(backupFile, dstFile, (s, d) => File.Copy(s, d, true));
-                        }
-                        catch
-                        {
-                            restoreFailed.Add(rel);
-                        }
-                    }
-                    SavePendingRestore(targetDir, backupDir, restoreFailed);
-                }
+                int remaining = CompletePendingRestore(targetDir);
+                if (remaining > 0)
+                    throw new IOException("Geri yukleme bekliyor: " + pendingRoot, applyError);
                 throw;
             }
         }
 
         public const string PendingRestoreDirName = ".afu-restore";
-
-        // Geri yukleme sirasinda kopyalanamayan dosyalarin yedegini kalici saklar;
-        // temp yedek silinse de sonraki acilista CompletePendingRestore tamamlar.
-        private static void SavePendingRestore(string targetDir, string backupDir, List<string> failedRels)
-        {
-            foreach (string rel in failedRels)
-            {
-                try
-                {
-                    string pending = Path.Combine(targetDir, PendingRestoreDirName, rel);
-                    Directory.CreateDirectory(Path.GetDirectoryName(pending));
-                    File.Copy(Path.Combine(backupDir, rel), pending, true);
-                }
-                catch { }
-            }
-        }
 
         // Bekleyen yedekleri hedefe geri yazar; basarili olani siler, kilitli kalani sonraki acilisa birakir.
         public static int CompletePendingRestore(string targetDir)
@@ -464,6 +452,38 @@ namespace AfuDeskLauncher
                 catch { }
             }
             return remaining;
+        }
+        private static void CommitPendingRestore(string pendingRoot, string backupDir)
+        {
+            string pendingDrive = Path.GetPathRoot(Path.GetFullPath(pendingRoot));
+            string backupDrive = Path.GetPathRoot(Path.GetFullPath(backupDir));
+            bool sameVolume = string.Equals(pendingDrive, backupDrive, StringComparison.OrdinalIgnoreCase);
+            const int maxAttempts = 10;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                try
+                {
+                    if (!Directory.Exists(pendingRoot)) return;
+                    if (sameVolume)
+                    {
+                        Directory.Move(pendingRoot, Path.Combine(backupDir, Guid.NewGuid().ToString("N")));
+                    }
+                    else
+                    {
+                        Directory.Delete(pendingRoot, true);
+                    }
+                    return;
+                }
+                catch (IOException)
+                {
+                    if (attempt == maxAttempts) throw;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (attempt == maxAttempts) throw;
+                }
+                Thread.Sleep(150);
+            }
         }
 
         private static void CopyWithRetry(string src, string dst, Action<string, string> copyAction)
@@ -893,6 +913,11 @@ namespace AfuDeskLauncher
 
         private UpdateCheckResult CheckAndUpdateCore(bool stopRunningBeforeApply)
         {
+            if (UpdateApplier.CompletePendingRestore(_options.AppDir) != 0)
+            {
+                throw new IOException("Onceki guncellemenin geri yuklenmesi bekleniyor: " +
+                    Path.Combine(_options.AppDir, UpdateApplier.PendingRestoreDirName));
+            }
             EnableTls();
             string currentVersion = GetCurrentVersion(ExePath, VersionFilePath);
 
@@ -924,7 +949,7 @@ namespace AfuDeskLauncher
             Directory.CreateDirectory(tempDir);
             string zipPath = Path.Combine(tempDir, _options.AssetName);
             string stageDir = Path.Combine(tempDir, "stage");
-            string backupDir = Path.Combine(tempDir, "backup");
+            string backupDir = Path.Combine(_options.AppDir, ".afu-backup-" + Guid.NewGuid().ToString("N"));
 
             try
             {
@@ -980,6 +1005,11 @@ namespace AfuDeskLauncher
             }
             finally
             {
+                try
+                {
+                    if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true);
+                }
+                catch { }
                 try
                 {
                     if (Directory.Exists(tempDir))
@@ -1237,18 +1267,24 @@ namespace AfuDeskLauncher
             LauncherService service = new LauncherService(options);
             if (options.CheckOnce)
             {
-                try
-                {
-                    service.CheckAndUpdateOnce(true);
-                }
-                catch (Exception ex)
-                {
-                    service.LogLine("[ERROR] " + ex);
-                }
+                Environment.ExitCode = RunCheckOnce(service);
                 return;
             }
 
             service.RunWithPeriodicChecks();
+        }
+        public static int RunCheckOnce(LauncherService service)
+        {
+            try
+            {
+                service.CheckAndUpdateOnce(true);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                service.LogLine("[ERROR] " + ex);
+                return 1;
+            }
         }
 
         public static LauncherOptions ParseOptions(string appDir, string[] args)
@@ -1304,7 +1340,20 @@ namespace AfuDeskLauncher
         {
             if (string.IsNullOrEmpty(arg)) return "\"\"";
             if (arg.IndexOfAny(new[] { ' ', '\t', '"' }) < 0) return arg;
-            return "\"" + arg.Replace("\"", "\\\"") + "\"";
+            StringBuilder quoted = new StringBuilder().Append('"');
+            int backslashes = 0;
+            foreach (char ch in arg)
+            {
+                if (ch == '\\')
+                {
+                    backslashes++;
+                    continue;
+                }
+                quoted.Append('\\', ch == '"' ? 2 * backslashes + 1 : backslashes);
+                quoted.Append(ch);
+                backslashes = 0;
+            }
+            return quoted.Append('\\', 2 * backslashes).Append('"').ToString();
         }
     }
 }

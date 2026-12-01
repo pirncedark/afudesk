@@ -1504,10 +1504,20 @@ async fn oturum(
                 Some(Kontrol::TerminalModu { ac, en, boy }) => {
                     terminal_secili = ac.is_some();
                     terminal_uyari_zamani = None;
+                    let secimi_degistir = |secili| {
+                        let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
+                        t.secili = secili;
+                        t.alan = None;
+                        t.nesil += 1;
+                        nesil_tx.send_replace(t.nesil);
+                        t.oturum.take();
+                        t.nesil
+                    };
                     let sonuc = if let Some(id) = ac {
                         match terminal_erisimi(izinler.kontrol, fabrika.terminal_destegi()) {
                             Err(e) => Err(e),
                             Ok(()) => {
+                                let nesil = secimi_degistir(true);
                                 let hedef = if id == crate::terminal::YENI_TERMINAL {
                                     tokio::task::spawn_blocking(crate::terminal::yeni_terminal)
                                         .await.map_err(anyhow::Error::from).and_then(|r| r)
@@ -1515,22 +1525,16 @@ async fn oturum(
                                     Ok(id)
                                 };
                                 let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
-                                t.oturum.take();
-                                t.secili = true;
-                                t.alan = None;
-                                t.nesil += 1;
-                                nesil_tx.send_replace(t.nesil);
-                                hedef.and_then(|id| crate::terminal::TerminalOturumu::ac(id, en, boy))
-                                    .map(|oturum| t.oturum = Some(oturum))
+                                if t.nesil == nesil && t.secili {
+                                    hedef.and_then(|id| crate::terminal::TerminalOturumu::ac(id, en, boy))
+                                        .map(|oturum| t.oturum = Some(oturum))
+                                } else {
+                                    Ok(())
+                                }
                             }
                         }
                     } else {
-                        let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
-                        t.oturum.take();
-                        t.secili = false;
-                        t.alan = None;
-                        t.nesil += 1;
-                        nesil_tx.send_replace(t.nesil);
+                        secimi_degistir(false);
                         Ok(())
                     };
                     let acik = terminal

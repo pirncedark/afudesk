@@ -1,5 +1,6 @@
 #include "win32_window.h"
 
+#include <algorithm>
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
@@ -60,6 +61,12 @@ using EnableNonClientDpiScaling = BOOL __stdcall(HWND hwnd);
 // scale factor
 int Scale(int source, double scale_factor) {
   return static_cast<int>(source * scale_factor);
+}
+
+int ResizeBorderHeight(HWND hwnd) {
+  const UINT dpi = GetDpiForWindow(hwnd);
+  return GetSystemMetricsForDpi(SM_CYFRAME, dpi) +
+         GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
 }
 
 // Dynamically loads the |EnableNonClientDpiScaling| from the User32 module.
@@ -221,9 +228,7 @@ Win32Window::MessageHandler(HWND hwnd,
       params->rgrc[0].top = original_top;
       if (IsZoomed(hwnd)) {
         // Buyutulmus pencere ekran disina tasar; ust tasmayi kirp.
-        const UINT dpi = GetDpiForWindow(hwnd);
-        params->rgrc[0].top += GetSystemMetricsForDpi(SM_CYFRAME, dpi) +
-                               GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        params->rgrc[0].top += ResizeBorderHeight(hwnd);
       }
       return 0;
     }
@@ -234,9 +239,7 @@ Win32Window::MessageHandler(HWND hwnd,
       if (hit != HTCLIENT || IsZoomed(hwnd)) return hit;
       RECT rect;
       GetWindowRect(hwnd, &rect);
-      const UINT dpi = GetDpiForWindow(hwnd);
-      const int border = GetSystemMetricsForDpi(SM_CYFRAME, dpi) +
-                         GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+      const int border = ResizeBorderHeight(hwnd);
       const int x = static_cast<short>(LOWORD(lparam));
       const int y = static_cast<short>(HIWORD(lparam));
       if (y >= rect.top && y < rect.top + border) {
@@ -321,6 +324,10 @@ void Win32Window::SetChildContent(HWND content) {
 RECT Win32Window::GetClientArea() {
   RECT frame;
   GetClientRect(window_handle_, &frame);
+  // Leave the top sizing strip on the parent HWND so it receives hit tests.
+  if (!IsZoomed(window_handle_)) {
+    frame.top = std::min<LONG>(frame.bottom, ResizeBorderHeight(window_handle_));
+  }
   return frame;
 }
 

@@ -352,31 +352,24 @@ impl MoonlightSurec {
     }
 
     pub fn durdur(&mut self) -> Result<Option<i32>, OyunHata> {
-        let Some(mut cocuk) = self.cocuk.take() else {
+        let Some(cocuk) = self.cocuk.as_mut() else {
             self.durum = OyunDurum::Bosta;
             return Ok(self.son_cikis_kodu);
         };
 
-        if let Ok(Some(durum)) = cocuk.try_wait() {
-            let kod = durum.code();
-            self.son_cikis_kodu = kod;
-            self.durum = OyunDurum::Bosta;
-            return Ok(kod);
-        }
-
-        if let Err(kill_hatasi) = cocuk.kill() {
-            if let Ok(Some(durum)) = cocuk.try_wait() {
-                let kod = durum.code();
-                self.son_cikis_kodu = kod;
-                self.durum = OyunDurum::Bosta;
-                return Ok(kod);
+        let durum = if let Ok(Some(durum)) = cocuk.try_wait() {
+            durum
+        } else {
+            match cocuk.kill() {
+                Ok(()) => cocuk.wait()
+                    .map_err(|e| OyunHata::SurecSonlandirilamadi(e.to_string()))?,
+                Err(e) => match cocuk.try_wait() {
+                    Ok(Some(durum)) => durum,
+                    _ => return Err(OyunHata::SurecSonlandirilamadi(e.to_string())),
+                },
             }
-            return Err(OyunHata::SurecSonlandirilamadi(kill_hatasi.to_string()));
-        }
-
-        let durum = cocuk
-            .wait()
-            .map_err(|e| OyunHata::SurecSonlandirilamadi(e.to_string()))?;
+        };
+        self.cocuk = None;
         let kod = durum.code();
         self.son_cikis_kodu = kod;
         self.durum = OyunDurum::Bosta;
