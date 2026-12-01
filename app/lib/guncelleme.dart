@@ -246,6 +246,10 @@ if ($Prepare) {
     exit 1
   }
 }
+$updated = $false
+$launcherMoved = $false
+$launcherTarget = Join-Path $c.target 'AfuDeskLauncher.exe'
+$oldLauncher = $null
 try {
   $source = Paket-Kaynagi
   Wait-Process -Id $c.pid -Timeout 90 -ErrorAction SilentlyContinue
@@ -262,22 +266,41 @@ try {
     }
   }
   foreach ($f in $files) {
-    $target = Join-Path $c.target $f.FullName.Substring($source.Length + 1)
+    $relative = $f.FullName.Substring($source.Length + 1)
+    $target = Join-Path $c.target $relative
     New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
     if (-not (Test-Path -LiteralPath $target)) { $created.Add($target) }
+    if ((Test-Path -LiteralPath $target) -and ($relative -ieq 'AfuDeskLauncher.exe')) {
+      $oldLauncher = $target + '.old'
+      if (Test-Path -LiteralPath $oldLauncher) { Remove-Item -LiteralPath $oldLauncher -Force -ErrorAction SilentlyContinue }
+      if (Test-Path -LiteralPath $oldLauncher) { $oldLauncher = "$target.old.$([guid]::NewGuid().ToString('N'))" }
+      Move-Item -LiteralPath $target -Destination $oldLauncher -Force
+      $launcherMoved = $true
+      $created.Add($target)
+    }
     Copy-Item -LiteralPath $f.FullName -Destination $target -Force
   }
+  $updated = $true
 } catch {
   foreach ($target in $created) {
-    if (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target -Force }
+    if (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue }
+  }
+  if ($launcherMoved -and $oldLauncher -and (Test-Path -LiteralPath $oldLauncher -PathType Leaf) -and -not (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) {
+    Move-Item -LiteralPath $oldLauncher -Destination $launcherTarget -Force -ErrorAction SilentlyContinue
   }
   if (Test-Path -LiteralPath $backup) {
     Get-ChildItem -LiteralPath $backup -Recurse -File | ForEach-Object {
-      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $c.target $_.FullName.Substring($backup.Length + 1)) -Force
+      $rel = $_.FullName.Substring($backup.Length + 1)
+      if ($launcherMoved -and ($rel -ieq 'AfuDeskLauncher.exe') -and (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) { return }
+      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $c.target $rel) -Force
     }
   }
   Add-Type -AssemblyName System.Windows.Forms
   [System.Windows.Forms.MessageBox]::Show('Güncelleme kurulamadı. AfuDesk açılınca yeniden dene.', 'AfuDesk') | Out-Null
 }
-Start-Process -FilePath $c.exe -WorkingDirectory $c.target
+if ($updated -and (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) {
+  Start-Process -FilePath $launcherTarget -ArgumentList '--skip-startup-check' -WorkingDirectory $c.target
+} else {
+  Start-Process -FilePath $c.exe -WorkingDirectory $c.target
+}
 ''';

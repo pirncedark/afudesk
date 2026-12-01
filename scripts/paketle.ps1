@@ -1,4 +1,4 @@
-# AfuDesk Windows paketini üretir: derler, zip'ler, SHA-256 yazar.
+﻿# AfuDesk Windows paketini üretir: derler, zip'ler, SHA-256 yazar.
 # Kullanım: powershell -File scripts/paketle.ps1
 $ErrorActionPreference = 'Stop'
 $kok = Split-Path $PSScriptRoot -Parent
@@ -18,6 +18,8 @@ if (Test-Path $zip) { Remove-Item $zip }
 $gecici = Join-Path $cikti 'AfuDesk'
 if (Test-Path $gecici) { Remove-Item -Recurse -Force $gecici }
 Copy-Item -Recurse $kaynak $gecici
+& (Join-Path $PSScriptRoot 'launcher_derle.ps1') -OutPath (Join-Path $gecici 'AfuDeskLauncher.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Launcher derlemesi başarısız' }
 Compress-Archive -Path $gecici -DestinationPath $zip
 Remove-Item -Recurse -Force $gecici
 $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()

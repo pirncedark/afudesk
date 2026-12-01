@@ -2,7 +2,7 @@
 
 Ana ekran açılışında, uygulamaya dönüldüğünde ve altı saatte bir GitHub'ın son kararlı yayını kontrol edilir. Yeni sürüm ve bu cihaza ait paket ile SHA-256 dosyası birlikte bulunursa Güncelle kartı gösterilir. İnternet veya yayın hatası ana kullanımı etkilemez.
 
-- Windows: ZIP indirilir, boyutu ve SHA-256 özeti doğrulanır, hedef yazma izni ve paket kontrol edilir. Uygulama kapanır; yardımcı işlem eski dosyaları yedekler, yenilerini kopyalar ve AfuDesk'i açar. Kopyalama hatasında yedekler geri yüklenir. Yazma izni olmayan klasörde uygulama kapanmaz; güncelleme sayfası açılır ve yeni sürümü oradan indirme mesajı gösterilir.
+- Windows: `AfuDeskLauncher.exe` her açılışta ve uygulama çalışırken 30 dakikada bir GitHub son kararlı yayınını denetler; yeni sürüm varsa ZIP indirilir, boyutu ve SHA-256 özeti doğrulanır, çalışan `afudesk.exe` kapatılır, mevcut dosyalar yedeklenerek güncellenir (kopyalama hatasında yedekler geri yüklenir) ve `afudesk.exe` kendiliğinden yeniden açılır. Uygulama içinden kurulumda da aynı yedekleme/geri alma uygulanır ve yazma izni olmayan klasörde güncelleme sayfası açılır.
 - Android: APK uygulamanın özel önbelleğine indirilir ve doğrulanır. Kurulum izni yoksa sistem izin sayfası açılır, izin dönüşünde kurulum otomatik başlar. Android'in son kurulum onayını kullanıcı verir. İmza ve sürüm kodu denetimini Android yapar.
 
 ## Yayın sözleşmesi
@@ -10,7 +10,7 @@ Ana ekran açılışında, uygulamaya dönüldüğünde ve altı saatte bir GitH
 "Sonra" seçilen sürümü yalnız bu uygulama açılışı boyunca gizler. Bağlantıda sürüm uyuşmazlığı algılanırsa güncelleme hemen kontrol edilir.
 
 `pubspec.yaml` sürümü etiketle aynı olmalıdır. Her Android sürümünün build numarası artırılmalıdır. Sürüm yayınlama `.github/workflows/release.yml` iş akışı ile etiket (`vX.Y.Z`) push edildiğinde tam otomatik olarak çalışır. Şu dört dosya birlikte yayınlanır:
-- `AfuDesk-windows-x64.zip` (kökte `afudesk.exe`, `afudesk_kopru.dll`, `data/`; üst klasör yok)
+- `AfuDesk-windows-x64.zip` (kökte `afudesk.exe`, `AfuDeskLauncher.exe`, `afudesk_kopru.dll`, `data/`; üst klasör yok)
 - `AfuDesk-windows-x64.zip.sha256`
 - `AfuDesk-android.apk`
 - `AfuDesk-android.apk.sha256`
@@ -38,7 +38,7 @@ Güncelleme özelliğini içermeyen eski sürümler bu kartı gösteremez; özel
 4. **Otomatik CI iş akışı (`release.yml`):**
    - `gate`: `pubspec.yaml` sürümünün etiket ile tam uyuştuğunu doğrular (uyuşmazsa anında tek satır açıklayıcı hata verir ve durur).
    - `android`: İmzalı `AfuDesk-android.apk` ve `.sha256` üretir.
-   - `windows`: `flutter build windows --release` çalıştırıp `AfuDesk-windows-x64.zip` (kökte `afudesk.exe`) ve `.sha256` üretir.
+   - `windows`: `flutter build windows --release` + `scripts/launcher_derle.ps1` çalıştırıp `AfuDesk-windows-x64.zip` (kökte `afudesk.exe` ve `AfuDeskLauncher.exe`) ve `.sha256` üretir.
    - `release`: Dört dosyayı GitHub Release'e yükler, SHA-256 tablosunu ekler.
    - `telegram`: `TELEGRAM_BOT_TOKEN` ve `TELEGRAM_CHAT_ID` secret'ları tanımlıysa indirme linklerini Telegram kanalına gönderir.
 

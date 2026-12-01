@@ -28,13 +28,16 @@ jobs:
       - name: Arka plan betikleri söz dizimi (çalıştırılmaz)
         shell: pwsh
         run: |
-          foreach ($path in 'scripts/arka_plan_kur.ps1', 'scripts/arka_plan_kaldir.ps1') {
+          foreach ($path in 'scripts/arka_plan_kur.ps1', 'scripts/arka_plan_kaldir.ps1', 'scripts/launcher_derle.ps1', 'scripts/launcher_test.ps1', 'scripts/paketle.ps1') {
             $tokens = $null
             $parseErrors = $null
             $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $path), [ref]$tokens, [ref]$parseErrors)
             if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
             Write-Output "PASS: $path"
           }
+      - name: Windows launcher testleri
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launcher_test.ps1
       - name: MSVC ortamı
         uses: ilammy/msvc-dev-cmd@v1
       - name: Windows DPAPI testleri
@@ -62,6 +65,9 @@ jobs:
       - name: Windows derleme
         working-directory: app
         run: flutter build windows --release
+      - name: Windows launcher derle
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launcher_derle.ps1 -OutPath app/build/windows/x64/runner/Release/AfuDeskLauncher.exe
       - uses: actions/upload-artifact@v4
         with:
           name: AfuDesk-windows-x64
