@@ -1,0 +1,1103 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using AfuDeskLauncher;
+
+namespace AfuDeskLauncherTests
+{
+    internal sealed class MockAppHandle : IAppProcessHandle
+    {
+        private readonly ManualResetEventSlim _exited = new ManualResetEventSlim(false);
+        private FileStream _lockStream;
+        private readonly object _sync = new object();
+
+        public int Id { get; private set; }
+        public string ExePath { get; private set; }
+
+        public MockAppHandle(int id, string exePath)
+        {
+            Id = id;
+            ExePath = exePath;
+            if (File.Exists(exePath))
+            {
+                _lockStream = new FileStream(exePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
+        }
+
+        public bool IsExited
+        {
+            get { return _exited.IsSet; }
+        }
+
+        public void SignalExit()
+        {
+            lock (_sync)
+            {
+                if (_lockStream != null)
+                {
+                    _lockStream.Dispose();
+                    _lockStream = null;
+                }
+                _exited.Set();
+            }
+        }
+
+        public bool WaitForExit(int timeoutMs)
+        {
+            return _exited.Wait(timeoutMs);
+        }
+
+        public void Dispose()
+        {
+            _exited.Dispose();
+        }
+    }
+
+    internal sealed class MockProcessHost : IProcessHost
+    {
+        private readonly object _sync = new object();
+        private readonly List<MockAppHandle> _handles = new List<MockAppHandle>();
+        private int _nextPid = 1000;
+        private int _failStartRemaining = 0;
+
+        public int StartCount { get; private set; }
+        public int StopCount { get; private set; }
+        public readonly ManualResetEventSlim SecondStartEvent = new ManualResetEventSlim(false);
+
+        public void FailStartAttempts(int count)
+        {
+            lock (_sync)
+            {
+                _failStartRemaining = count;
+            }
+        }
+        public MockAppHandle CurrentHandle
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    for (int i = _handles.Count - 1; i >= 0; i--)
+                    {
+                        if (!_handles[i].IsExited) return _handles[i];
+                    }
+                    return null;
+                }
+            }
+        }
+
+        public IAppProcessHandle StartApp(string exePath, string workingDir, string arguments)
+        {
+            lock (_sync)
+            {
+                if (_failStartRemaining > 0)
+                {
+                    _failStartRemaining--;
+                    throw new InvalidOperationException("Simulated transient launch failure");
+                }
+                StartCount++;
+                MockAppHandle h = new MockAppHandle(++_nextPid, exePath);
+                _handles.Add(h);
+                if (StartCount >= 2)
+                {
+                    SecondStartEvent.Set();
+                }
+                return h;
+            }
+        }
+
+        public IAppProcessHandle FindRunningApp(string exePath)
+        {
+            lock (_sync)
+            {
+                return CurrentHandle;
+            }
+        }
+
+        public void StopRunningApps(string exePath)
+        {
+            List<MockAppHandle> toStop;
+            lock (_sync)
+            {
+                StopCount++;
+                toStop = new List<MockAppHandle>(_handles);
+            }
+            foreach (MockAppHandle h in toStop)
+            {
+                h.SignalExit();
+            }
+        }
+
+        public void ReleaseAllLocks()
+        {
+            lock (_sync)
+            {
+                foreach (MockAppHandle h in _handles)
+                {
+                    h.SignalExit();
+                }
+            }
+        }
+    }
+
+    internal sealed class LocalHttpServer : IDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly Thread _thread;
+        private volatile bool _running = true;
+        private readonly Func<string, HttpResult> _handler;
+
+        public string BaseUrl { get; private set; }
+
+        public sealed class HttpResult
+        {
+            public int StatusCode;
+            public string ContentType;
+            public byte[] Body;
+
+            public HttpResult(int statusCode, string contentType, byte[] body)
+            {
+                StatusCode = statusCode;
+                ContentType = contentType;
+                Body = body;
+            }
+        }
+
+        public LocalHttpServer(Func<string, HttpResult> handler)
+        {
+            _handler = handler;
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            int port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            BaseUrl = "http://127.0.0.1:" + port;
+            _thread = new Thread(ServeLoop);
+            _thread.IsBackground = true;
+            _thread.Start();
+        }
+
+        private void ServeLoop()
+        {
+            while (_running)
+            {
+                TcpClient client = null;
+                try
+                {
+                    client = _listener.AcceptTcpClient();
+                    HandleClient(client);
+                }
+                catch
+                {
+                    if (client != null)
+                    {
+                        try { client.Close(); }
+                        catch { }
+                    }
+                    if (!_running) break;
+                }
+            }
+        }
+
+        private void HandleClient(TcpClient client)
+        {
+            using (client)
+            using (NetworkStream stream = client.GetStream())
+            {
+                stream.ReadTimeout = 5000;
+                StreamReader reader = new StreamReader(stream, Encoding.ASCII, false, 1024, true);
+                string requestLine = reader.ReadLine();
+                if (string.IsNullOrEmpty(requestLine)) return;
+                string line;
+                while (!string.IsNullOrEmpty(line = reader.ReadLine())) { }
+
+                string[] parts = requestLine.Split(' ');
+                string path = parts.Length >= 2 ? parts[1] : "/";
+                HttpResult res = _handler(path);
+
+                string statusText = res.StatusCode == 200 ? "OK" : "Error";
+                string headers = string.Format(
+                    "HTTP/1.1 {0} {1}\r\nContent-Type: {2}\r\nContent-Length: {3}\r\nConnection: close\r\n\r\n",
+                    res.StatusCode,
+                    statusText,
+                    res.ContentType,
+                    res.Body.Length);
+                byte[] headerBytes = Encoding.ASCII.GetBytes(headers);
+                stream.Write(headerBytes, 0, headerBytes.Length);
+                if (res.Body.Length > 0)
+                {
+                    stream.Write(res.Body, 0, res.Body.Length);
+                }
+                stream.Flush();
+            }
+        }
+
+        public void Dispose()
+        {
+            _running = false;
+            try { _listener.Stop(); }
+            catch { }
+            try { _thread.Join(1000); }
+            catch { }
+        }
+    }
+
+    public static class TestRunner
+    {
+        private static void AssertTrue(bool cond, string message)
+        {
+            if (!cond) throw new Exception("Assertion failed: " + message);
+        }
+
+        private static void AssertEquals(string expected, string actual, string message)
+        {
+            if (!string.Equals(expected, actual, StringComparison.Ordinal))
+            {
+                throw new Exception(string.Format("{0} (expected='{1}', actual='{2}')", message, expected, actual));
+            }
+        }
+
+        private static string CreateTempDir()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "afudesk_launcher_test_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+
+        private static void DeleteDirSafe(string dir)
+        {
+            try
+            {
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            }
+            catch { }
+        }
+
+        private static byte[] CreatePackageZip(Dictionary<string, string> files, out string sha256Hex)
+        {
+            string temp = CreateTempDir();
+            try
+            {
+                string src = Path.Combine(temp, "src");
+                string zipPath = Path.Combine(temp, "pkg.zip");
+                Directory.CreateDirectory(src);
+                foreach (KeyValuePair<string, string> kv in files)
+                {
+                    string target = Path.Combine(src, kv.Key);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    File.WriteAllText(target, kv.Value, Encoding.UTF8);
+                }
+                ZipFile.CreateFromDirectory(src, zipPath);
+                sha256Hex = UpdateApplier.ComputeFileSha256(zipPath);
+                return File.ReadAllBytes(zipPath);
+            }
+            finally
+            {
+                DeleteDirSafe(temp);
+            }
+        }
+
+        private static string BuildReleaseJson(string tag, string baseUrl, long zipSize, bool draft, bool prerelease, bool includeSha)
+        {
+            string prefix = baseUrl + "/download/" + tag + "/";
+            string shaBlock = includeSha
+                ? string.Format(
+                    @",{{""name"":""AfuDesk-windows-x64.zip.sha256"",""uploader"":{{""login"":""github-actions[bot]"",""id"":41898282}},""size"":91,""browser_download_url"":""{0}AfuDesk-windows-x64.zip.sha256""}}",
+                    prefix)
+                : string.Empty;
+
+            return string.Format(
+                @"{{""tag_name"":""{0}"",""draft"":{1},""prerelease"":{2},""assets"":[{{""url"":""https://api.github.com/repos/pirncedark/afudesk/releases/assets/1"",""id"":1,""name"":""AfuDesk-windows-x64.zip"",""label"":"""",""uploader"":{{""login"":""github-actions[bot]"",""id"":41898282,""type"":""Bot""}},""content_type"":""application/zip"",""state"":""uploaded"",""size"":{3},""browser_download_url"":""{4}AfuDesk-windows-x64.zip""}}{5}]}}",
+                tag,
+                draft ? "true" : "false",
+                prerelease ? "true" : "false",
+                zipSize,
+                prefix,
+                shaBlock);
+        }
+
+        private static void Test_ParseLatestRelease_GitHubNestedUploader_FindsZipAndSha()
+        {
+            string json = BuildReleaseJson("v1.10.23", "https://github.com/pirncedark/afudesk/releases", 20636244, false, false, true);
+            ReleaseInfo info = ReleaseParser.ParseLatestRelease(json, "1.10.16");
+            AssertTrue(info != null, "ReleaseInfo must not be null when uploader object precedes browser_download_url");
+            AssertEquals("v1.10.23", info.TagName, "TagName");
+            AssertEquals("1.10.23", info.Version, "Version");
+            AssertEquals("https://github.com/pirncedark/afudesk/releases/download/v1.10.23/AfuDesk-windows-x64.zip", info.ZipUrl, "ZipUrl");
+            AssertEquals("https://github.com/pirncedark/afudesk/releases/download/v1.10.23/AfuDesk-windows-x64.zip.sha256", info.ShaUrl, "ShaUrl");
+            AssertTrue(info.ZipSize == 20636244, "ZipSize");
+        }
+
+        private static void Test_ParseLatestRelease_RejectsDraftPrereleaseMissingShaUntrustedUrlAndOlder()
+        {
+            string baseGitHub = "https://github.com/pirncedark/afudesk/releases";
+            AssertTrue(ReleaseParser.ParseLatestRelease(BuildReleaseJson("v1.10.23", baseGitHub, 100, true, false, true), "1.10.16") == null, "Draft rejected");
+            AssertTrue(ReleaseParser.ParseLatestRelease(BuildReleaseJson("v1.10.23", baseGitHub, 100, false, true, true), "1.10.16") == null, "Prerelease rejected");
+            AssertTrue(ReleaseParser.ParseLatestRelease(BuildReleaseJson("v1.10.23", baseGitHub, 100, false, false, false), "1.10.16") == null, "Missing sha256 rejected");
+            AssertTrue(ReleaseParser.ParseLatestRelease(BuildReleaseJson("v1.10.16", baseGitHub, 100, false, false, true), "1.10.16") == null, "Same version rejected");
+            AssertTrue(ReleaseParser.ParseLatestRelease(BuildReleaseJson("v1.10.15", baseGitHub, 100, false, false, true), "1.10.16") == null, "Older version rejected");
+
+            bool threw = false;
+            try
+            {
+                ReleaseParser.ParseLatestRelease(BuildReleaseJson("v1.10.23", "https://evil.example.com/releases", 100, false, false, true), "1.10.16");
+            }
+            catch (InvalidDataException)
+            {
+                threw = true;
+            }
+            AssertTrue(threw, "Untrusted URL must throw InvalidDataException");
+        }
+
+        private static void Test_VersionComparer_NumericSemverAndPrereleaseRejection()
+        {
+            AssertTrue(VersionComparer.IsNewer("v1.10.23", "1.10.16"), "1.10.23 > 1.10.16");
+            AssertTrue(VersionComparer.IsNewer("v1.10.23", "1.10.16+30"), "1.10.23 > 1.10.16+30");
+            AssertTrue(!VersionComparer.IsNewer("v1.10.23", "1.10.23+37"), "1.10.23 == 1.10.23+37");
+            AssertTrue(VersionComparer.IsNewer("v2.0.0", "1.99.99"), "2.0.0 > 1.99.99");
+            AssertTrue(!VersionComparer.IsNewer("v1.10.24-rc.1", "1.10.23"), "Prerelease tag rejected");
+            AssertTrue(!VersionComparer.IsNewer("invalid", "1.10.16"), "Invalid tag rejected");
+        }
+
+        private static void Test_StartupUpdate_IgnoresRecentLastCheckAndUpdatesFiles()
+        {
+            string appDir = CreateTempDir();
+            try
+            {
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "old-exe-1.10.16", Encoding.UTF8);
+                Directory.CreateDirectory(Path.Combine(appDir, "data"));
+                File.WriteAllText(Path.Combine(appDir, "data", "app.dat"), "old-data", Encoding.UTF8);
+                long recentTs = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 5;
+                File.WriteAllText(Path.Combine(appDir, "version.json"), "{\"version\":\"1.10.16\",\"last_check\":" + recentTs + "}", Encoding.UTF8);
+
+                string sha;
+                byte[] zipBytes = CreatePackageZip(new Dictionary<string, string>
+                {
+                    { "afudesk.exe", "new-exe-1.10.23" },
+                    { "data\\app.dat", "new-data-1.10.23" },
+                    { "AfuDeskLauncher.exe", "new-launcher-binary" }
+                }, out sha);
+
+                LocalHttpServer srv = null;
+                srv = new LocalHttpServer(path =>
+                {
+                    if (path == "/releases/latest")
+                    {
+                        string json = BuildReleaseJson("v1.10.23", srv.BaseUrl, zipBytes.Length, false, false, true);
+                        return new LocalHttpServer.HttpResult(200, "application/json", Encoding.UTF8.GetBytes(json));
+                    }
+                    if (path == "/download/v1.10.23/AfuDesk-windows-x64.zip")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "application/zip", zipBytes);
+                    }
+                    if (path == "/download/v1.10.23/AfuDesk-windows-x64.zip.sha256")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "text/plain", Encoding.UTF8.GetBytes(sha + "  AfuDesk-windows-x64.zip\n"));
+                    }
+                    return new LocalHttpServer.HttpResult(404, "text/plain", new byte[0]);
+                });
+
+                using (srv)
+                {
+                    MockProcessHost host = new MockProcessHost();
+                    LauncherOptions opts = new LauncherOptions
+                    {
+                        AppDir = appDir,
+                        ApiUrl = srv.BaseUrl + "/releases/latest",
+                        AllowedUrlPrefix = srv.BaseUrl + "/download/",
+                        NoWatch = true
+                    };
+                    LauncherService svc = new LauncherService(opts, host);
+                    svc.RunWithPeriodicChecks();
+                    host.ReleaseAllLocks();
+
+                    AssertEquals("new-exe-1.10.23", File.ReadAllText(Path.Combine(appDir, "afudesk.exe"), Encoding.UTF8), "Updated exe");
+                    AssertEquals("new-data-1.10.23", File.ReadAllText(Path.Combine(appDir, "data", "app.dat"), Encoding.UTF8), "Updated data");
+                    AssertEquals("new-launcher-binary", File.ReadAllText(Path.Combine(appDir, "AfuDeskLauncher.exe"), Encoding.UTF8), "Updated launcher");
+                    string verJson = File.ReadAllText(Path.Combine(appDir, "version.json"), Encoding.UTF8);
+                    AssertTrue(verJson.Contains("\"1.10.23\""), "version.json updated to 1.10.23");
+                    AssertTrue(host.StartCount == 1, "App launched after update");
+                }
+            }
+            finally
+            {
+                DeleteDirSafe(appDir);
+            }
+        }
+
+        private static void Test_StartupUpdate_SupportsNestedAfuDeskZipLayout()
+        {
+            string appDir = CreateTempDir();
+            try
+            {
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "old-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(appDir, "version.json"), "{\"version\":\"1.10.16\",\"last_check\":0}", Encoding.UTF8);
+
+                string sha;
+                byte[] zipBytes = CreatePackageZip(new Dictionary<string, string>
+                {
+                    { "AfuDesk\\afudesk.exe", "nested-new-exe" },
+                    { "AfuDesk\\afudesk_kopru.dll", "nested-dll" }
+                }, out sha);
+
+                LocalHttpServer srv = null;
+                srv = new LocalHttpServer(path =>
+                {
+                    if (path == "/releases/latest")
+                    {
+                        string json = BuildReleaseJson("v1.10.24", srv.BaseUrl, zipBytes.Length, false, false, true);
+                        return new LocalHttpServer.HttpResult(200, "application/json", Encoding.UTF8.GetBytes(json));
+                    }
+                    if (path == "/download/v1.10.24/AfuDesk-windows-x64.zip")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "application/zip", zipBytes);
+                    }
+                    if (path == "/download/v1.10.24/AfuDesk-windows-x64.zip.sha256")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "text/plain", Encoding.UTF8.GetBytes(sha + "  AfuDesk-windows-x64.zip\n"));
+                    }
+                    return new LocalHttpServer.HttpResult(404, "text/plain", new byte[0]);
+                });
+
+                using (srv)
+                {
+                    MockProcessHost host = new MockProcessHost();
+                    LauncherOptions opts = new LauncherOptions
+                    {
+                        AppDir = appDir,
+                        ApiUrl = srv.BaseUrl + "/releases/latest",
+                        AllowedUrlPrefix = srv.BaseUrl + "/download/",
+                        CheckOnce = true
+                    };
+                    UpdateCheckResult res = new LauncherService(opts, host).CheckAndUpdateOnce(true);
+                    AssertTrue(res.Status == UpdateStatus.Updated, "Nested zip updated");
+                    AssertEquals("nested-new-exe", File.ReadAllText(Path.Combine(appDir, "afudesk.exe"), Encoding.UTF8), "Nested exe extracted to root");
+                    AssertEquals("nested-dll", File.ReadAllText(Path.Combine(appDir, "afudesk_kopru.dll"), Encoding.UTF8), "Nested dll extracted to root");
+                }
+            }
+            finally
+            {
+                DeleteDirSafe(appDir);
+            }
+        }
+
+        private static void Test_Update_RejectsSha256MismatchAndLeavesExistingAppIntact()
+        {
+            string appDir = CreateTempDir();
+            try
+            {
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "untouched-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(appDir, "version.json"), "{\"version\":\"1.10.16\",\"last_check\":0}", Encoding.UTF8);
+
+                string realSha;
+                byte[] zipBytes = CreatePackageZip(new Dictionary<string, string>
+                {
+                    { "afudesk.exe", "tampered-exe" }
+                }, out realSha);
+                string wrongSha = new string('0', 64);
+
+                LocalHttpServer srv = null;
+                srv = new LocalHttpServer(path =>
+                {
+                    if (path == "/releases/latest")
+                    {
+                        string json = BuildReleaseJson("v1.10.23", srv.BaseUrl, zipBytes.Length, false, false, true);
+                        return new LocalHttpServer.HttpResult(200, "application/json", Encoding.UTF8.GetBytes(json));
+                    }
+                    if (path == "/download/v1.10.23/AfuDesk-windows-x64.zip")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "application/zip", zipBytes);
+                    }
+                    if (path == "/download/v1.10.23/AfuDesk-windows-x64.zip.sha256")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "text/plain", Encoding.UTF8.GetBytes(wrongSha + "  AfuDesk-windows-x64.zip\n"));
+                    }
+                    return new LocalHttpServer.HttpResult(404, "text/plain", new byte[0]);
+                });
+
+                using (srv)
+                {
+                    MockProcessHost host = new MockProcessHost();
+                    LauncherOptions opts = new LauncherOptions
+                    {
+                        AppDir = appDir,
+                        ApiUrl = srv.BaseUrl + "/releases/latest",
+                        AllowedUrlPrefix = srv.BaseUrl + "/download/"
+                    };
+                    bool failed = false;
+                    try
+                    {
+                        new LauncherService(opts, host).CheckAndUpdateOnce(true);
+                    }
+                    catch (InvalidDataException)
+                    {
+                        failed = true;
+                    }
+                    AssertTrue(failed, "SHA mismatch must fail");
+                    AssertEquals("untouched-exe", File.ReadAllText(Path.Combine(appDir, "afudesk.exe"), Encoding.UTF8), "Original exe preserved");
+                    AssertTrue(host.StopCount == 0, "Running app not stopped when SHA check fails");
+                }
+            }
+            finally
+            {
+                DeleteDirSafe(appDir);
+            }
+        }
+
+        private static void Test_ApplyDirectoryWithRollback_RestoresBackupOnPartialFailure()
+        {
+            string temp = CreateTempDir();
+            try
+            {
+                string src = Path.Combine(temp, "src");
+                string target = Path.Combine(temp, "target");
+                string backup = Path.Combine(temp, "backup");
+                Directory.CreateDirectory(src);
+                Directory.CreateDirectory(target);
+
+                File.WriteAllText(Path.Combine(target, "afudesk.exe"), "v1-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(target, "data.bin"), "v1-data", Encoding.UTF8);
+
+                File.WriteAllText(Path.Combine(src, "afudesk.exe"), "v2-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(src, "data.bin"), "v2-data", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(src, "extra.dll"), "v2-extra", Encoding.UTF8);
+
+                bool rolledBack = false;
+                try
+                {
+                    UpdateApplier.ApplyDirectoryWithRollback(src, target, backup, (s, d) =>
+                    {
+                        if (d.EndsWith("data.bin", StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new IOException("Simulated locked file");
+                        }
+                        File.Copy(s, d, true);
+                    });
+                }
+                catch (IOException)
+                {
+                    rolledBack = true;
+                }
+
+                AssertTrue(rolledBack, "Partial failure must throw after rollback");
+                AssertEquals("v1-exe", File.ReadAllText(Path.Combine(target, "afudesk.exe"), Encoding.UTF8), "Exe rolled back to v1");
+                AssertEquals("v1-data", File.ReadAllText(Path.Combine(target, "data.bin"), Encoding.UTF8), "Data rolled back to v1");
+                AssertTrue(!File.Exists(Path.Combine(target, "extra.dll")), "Newly created file deleted on rollback");
+            }
+            finally
+            {
+                DeleteDirSafe(temp);
+            }
+        }
+
+        private static void Test_PeriodicCheck_WhileAppRunning_DownloadsStopsReplacesAndRestarts()
+        {
+            string appDir = CreateTempDir();
+            try
+            {
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "running-v1.10.16", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(appDir, "version.json"), "{\"version\":\"1.10.16\",\"last_check\":0}", Encoding.UTF8);
+
+                string sha;
+                byte[] zipBytes = CreatePackageZip(new Dictionary<string, string>
+                {
+                    { "afudesk.exe", "updated-v1.10.23" }
+                }, out sha);
+
+                int phase = 0; // 0 = serve 1.10.16, 1 = serve 1.10.23
+                LocalHttpServer srv = null;
+                srv = new LocalHttpServer(path =>
+                {
+                    if (path == "/releases/latest")
+                    {
+                        string tag = Volatile.Read(ref phase) == 0 ? "v1.10.16" : "v1.10.23";
+                        string json = BuildReleaseJson(tag, srv.BaseUrl, zipBytes.Length, false, false, true);
+                        return new LocalHttpServer.HttpResult(200, "application/json", Encoding.UTF8.GetBytes(json));
+                    }
+                    if (path == "/download/v1.10.23/AfuDesk-windows-x64.zip")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "application/zip", zipBytes);
+                    }
+                    if (path == "/download/v1.10.23/AfuDesk-windows-x64.zip.sha256")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "text/plain", Encoding.UTF8.GetBytes(sha + "  AfuDesk-windows-x64.zip\n"));
+                    }
+                    return new LocalHttpServer.HttpResult(404, "text/plain", new byte[0]);
+                });
+
+                using (srv)
+                {
+                    MockProcessHost host = new MockProcessHost();
+                    LauncherOptions opts = new LauncherOptions
+                    {
+                        AppDir = appDir,
+                        ApiUrl = srv.BaseUrl + "/releases/latest",
+                        AllowedUrlPrefix = srv.BaseUrl + "/download/",
+                        CheckIntervalMs = 150
+                    };
+                    LauncherService svc = new LauncherService(opts, host);
+
+                    using (CancellationTokenSource cts = new CancellationTokenSource())
+                    {
+                        Thread runner = new Thread(() => svc.RunWithPeriodicChecks(cts.Token));
+                        runner.IsBackground = true;
+                        runner.Start();
+
+                        // Switch server to v1.10.23 once initial launch happened
+                        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+                        while (host.StartCount < 1 && DateTime.UtcNow < deadline) Thread.Sleep(20);
+                        AssertTrue(host.StartCount == 1, "Initial app started");
+                        Volatile.Write(ref phase, 1);
+
+                        AssertTrue(host.SecondStartEvent.Wait(8000), "Periodic check must update and restart app");
+                        AssertTrue(host.StopCount >= 1, "Running app lock must be stopped before replace");
+                        AssertEquals("updated-v1.10.23", File.ReadAllText(Path.Combine(appDir, "afudesk.exe"), Encoding.UTF8), "Updated exe on disk");
+
+                        // Signal the restarted app exited; launcher should exit cleanly without cancellation
+                        host.ReleaseAllLocks();
+                        AssertTrue(runner.Join(5000), "Launcher should exit once watched app exits");
+                    }
+                }
+            }
+            finally
+            {
+                DeleteDirSafe(appDir);
+            }
+        }
+
+        private static void Test_OfflineOrHttp500_StillLaunchesExistingApp()
+        {
+            string appDir = CreateTempDir();
+            try
+            {
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "existing-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(appDir, "version.json"), "{\"version\":\"1.10.16\",\"last_check\":0}", Encoding.UTF8);
+
+                using (LocalHttpServer srv = new LocalHttpServer(_ =>
+                    new LocalHttpServer.HttpResult(500, "text/plain", Encoding.UTF8.GetBytes("Server Error"))))
+                {
+                    MockProcessHost host = new MockProcessHost();
+                    LauncherOptions opts = new LauncherOptions
+                    {
+                        AppDir = appDir,
+                        ApiUrl = srv.BaseUrl + "/releases/latest",
+                        AllowedUrlPrefix = srv.BaseUrl + "/download/",
+                        NoWatch = true
+                    };
+                    new LauncherService(opts, host).RunWithPeriodicChecks();
+                    host.ReleaseAllLocks();
+
+                    AssertTrue(host.StartCount == 1, "App still launched on HTTP 500");
+                    AssertEquals("existing-exe", File.ReadAllText(Path.Combine(appDir, "afudesk.exe"), Encoding.UTF8), "Existing exe intact");
+                    string log = File.ReadAllText(Path.Combine(appDir, "launcher.log"), Encoding.UTF8);
+                    AssertTrue(log.Contains("[ERROR]"), "Error logged to launcher.log");
+                }
+            }
+            finally
+            {
+                DeleteDirSafe(appDir);
+            }
+        }
+
+        private static void Test_ConsecutiveUpdates_WhileLauncherOldLocked_Succeeds()
+        {
+            string appDir = CreateTempDir();
+            try
+            {
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "old-exe-1.10.16", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(appDir, "AfuDeskLauncher.exe"), "old-launcher-v1", Encoding.UTF8);
+                string oldFile = Path.Combine(appDir, "AfuDeskLauncher.exe.old");
+                File.WriteAllText(oldFile, "locked-previous-old-launcher", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(appDir, "version.json"), "{\"version\":\"1.10.16\",\"last_check\":0}", Encoding.UTF8);
+
+                string sha;
+                byte[] zipBytes = CreatePackageZip(new Dictionary<string, string>
+                {
+                    { "afudesk.exe", "new-exe-1.10.24" },
+                    { "AfuDeskLauncher.exe", "new-launcher-v2" }
+                }, out sha);
+
+                LocalHttpServer srv = null;
+                srv = new LocalHttpServer(path =>
+                {
+                    if (path == "/releases/latest")
+                    {
+                        string json = BuildReleaseJson("v1.10.24", srv.BaseUrl, zipBytes.Length, false, false, true);
+                        return new LocalHttpServer.HttpResult(200, "application/json", Encoding.UTF8.GetBytes(json));
+                    }
+                    if (path == "/download/v1.10.24/AfuDesk-windows-x64.zip")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "application/zip", zipBytes);
+                    }
+                    if (path == "/download/v1.10.24/AfuDesk-windows-x64.zip.sha256")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "text/plain", Encoding.UTF8.GetBytes(sha + "  AfuDesk-windows-x64.zip\n"));
+                    }
+                    return new LocalHttpServer.HttpResult(404, "text/plain", new byte[0]);
+                });
+
+                using (srv)
+                {
+                    using (new FileStream(oldFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        MockProcessHost host = new MockProcessHost();
+                        LauncherOptions opts = new LauncherOptions
+                        {
+                            AppDir = appDir,
+                            ApiUrl = srv.BaseUrl + "/releases/latest",
+                            AllowedUrlPrefix = srv.BaseUrl + "/download/"
+                        };
+                        UpdateCheckResult res = new LauncherService(opts, host).CheckAndUpdateOnce(true);
+                        AssertTrue(res.Status == UpdateStatus.Updated, "Update must succeed even when .old is locked");
+                        AssertEquals("new-exe-1.10.24", File.ReadAllText(Path.Combine(appDir, "afudesk.exe"), Encoding.UTF8), "Updated exe");
+                        AssertEquals("new-launcher-v2", File.ReadAllText(Path.Combine(appDir, "AfuDeskLauncher.exe"), Encoding.UTF8), "Updated launcher");
+                        AssertTrue(Directory.GetFiles(appDir, "AfuDeskLauncher.exe.old*").Length >= 2, "Unique .old fallback created while primary .old locked");
+                    }
+
+                    UpdateApplier.CleanupOldLaunchers(appDir);
+                    AssertTrue(Directory.GetFiles(appDir, "AfuDeskLauncher.exe.old*").Length == 0, "CleanupOldLaunchers removes all .old* files once unlocked");
+                }
+            }
+            finally
+            {
+                DeleteDirSafe(appDir);
+            }
+        }
+        private static void Test_ParseOptions_Defaults30MinAndParsesOverrides()
+        {
+            LauncherOptions defaults = Program.ParseOptions("C:\\App", new string[0]);
+            AssertTrue(defaults.CheckIntervalMs == 30 * 60 * 1000, "Default check interval must be 30 minutes");
+            AssertTrue(!defaults.NoWatch && !defaults.CheckOnce && !defaults.SkipStartupCheck, "Default flags false");
+
+            LauncherOptions custom = Program.ParseOptions("C:\\App", new[]
+            {
+                "--check-interval-ms=45000",
+                "--skip-startup-check",
+                "--no-watch",
+                "--arka-plan",
+                "hello world"
+            });
+            AssertTrue(custom.CheckIntervalMs == 45000, "Custom interval parsed");
+            AssertTrue(custom.SkipStartupCheck, "SkipStartupCheck parsed");
+            AssertTrue(custom.NoWatch, "NoWatch parsed");
+            AssertEquals("--arka-plan \"hello world\"", custom.ForwardedArgs, "Forwarded args quoted properly");
+        }
+
+        private static void Test_ParseLatestRelease_RejectsUserinfoAndPathTraversalUrls()
+        {
+            string userinfoJson = @"{""tag_name"":""v1.10.25"",""draft"":false,""prerelease"":false,""assets"":[{""name"":""AfuDesk-windows-x64.zip"",""size"":100,""browser_download_url"":""https://github.com@evil.example/pirncedark/afudesk/releases/download/v1.10.25/AfuDesk-windows-x64.zip""},{""name"":""AfuDesk-windows-x64.zip.sha256"",""size"":91,""browser_download_url"":""https://github.com/pirncedark/afudesk/releases/download/v1.10.25/AfuDesk-windows-x64.zip.sha256""}]}";
+            bool threwUserinfo = false;
+            try { ReleaseParser.ParseLatestRelease(userinfoJson, "1.10.16"); }
+            catch (InvalidDataException) { threwUserinfo = true; }
+            AssertTrue(threwUserinfo, "Userinfo URL must be rejected");
+
+            string traversalJson = @"{""tag_name"":""v1.10.25"",""draft"":false,""prerelease"":false,""assets"":[{""name"":""AfuDesk-windows-x64.zip"",""size"":100,""browser_download_url"":""https://github.com/pirncedark/afudesk/releases/download/../../../other/repo/releases/download/v1/AfuDesk-windows-x64.zip""},{""name"":""AfuDesk-windows-x64.zip.sha256"",""size"":91,""browser_download_url"":""https://github.com/pirncedark/afudesk/releases/download/v1.10.25/AfuDesk-windows-x64.zip.sha256""}]}";
+            bool threwTraversal = false;
+            try { ReleaseParser.ParseLatestRelease(traversalJson, "1.10.16"); }
+            catch (InvalidDataException) { threwTraversal = true; }
+            AssertTrue(threwTraversal, "Path traversal URL must be rejected");
+        }
+
+        private static void Test_ApplyDirectoryWithRollback_RestoresLockedLauncherOnPartialFailure()
+        {
+            string temp = CreateTempDir();
+            try
+            {
+                string src = Path.Combine(temp, "src");
+                string target = Path.Combine(temp, "target");
+                string backup = Path.Combine(temp, "backup");
+                Directory.CreateDirectory(src);
+                Directory.CreateDirectory(target);
+
+                string targetLauncher = Path.Combine(target, "AfuDeskLauncher.exe");
+                File.WriteAllText(Path.Combine(target, "afudesk.exe"), "v1-exe", Encoding.UTF8);
+                File.WriteAllText(targetLauncher, "v1-launcher", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(target, "data.bin"), "v1-data", Encoding.UTF8);
+
+                File.WriteAllText(Path.Combine(src, "afudesk.exe"), "v2-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(src, "AfuDeskLauncher.exe"), "v2-launcher", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(src, "data.bin"), "v2-data", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(src, "extra.dll"), "v2-extra", Encoding.UTF8);
+
+                bool rolledBack = false;
+                using (new FileStream(targetLauncher, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                {
+                    try
+                    {
+                        UpdateApplier.ApplyDirectoryWithRollback(src, target, backup, (s, d) =>
+                        {
+                            if (d.EndsWith("data.bin", StringComparison.OrdinalIgnoreCase))
+                            {
+                                throw new IOException("Simulated failure after launcher move");
+                            }
+                            File.Copy(s, d, true);
+                        });
+                    }
+                    catch (IOException)
+                    {
+                        rolledBack = true;
+                    }
+                }
+
+                AssertTrue(rolledBack, "Partial failure with locked launcher must roll back");
+                AssertEquals("v1-exe", File.ReadAllText(Path.Combine(target, "afudesk.exe"), Encoding.UTF8), "Exe rolled back");
+                AssertEquals("v1-launcher", File.ReadAllText(targetLauncher, Encoding.UTF8), "Locked launcher moved back cleanly");
+                AssertEquals("v1-data", File.ReadAllText(Path.Combine(target, "data.bin"), Encoding.UTF8), "Data rolled back");
+                AssertTrue(!File.Exists(Path.Combine(target, "extra.dll")), "Created file deleted");
+                AssertTrue(Directory.GetFiles(target, "AfuDeskLauncher.exe.old*").Length == 0, "No leftover .old launcher after rollback");
+            }
+            finally
+            {
+                DeleteDirSafe(temp);
+            }
+        }
+
+        private static void Test_PeriodicCheck_RollbackAfterStop_RestartsOldApp()
+        {
+            string appDir = CreateTempDir();
+            try
+            {
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "v1-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(appDir, "data.bin"), "v1-data", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(appDir, "version.json"), "{\"version\":\"1.10.16\",\"last_check\":0}", Encoding.UTF8);
+
+                string sha;
+                byte[] zipBytes = CreatePackageZip(new Dictionary<string, string>
+                {
+                    { "afudesk.exe", "v2-exe" },
+                    { "data.bin", "v2-data" }
+                }, out sha);
+
+                int phase = 0;
+                LocalHttpServer srv = null;
+                srv = new LocalHttpServer(path =>
+                {
+                    if (path == "/releases/latest")
+                    {
+                        string tag = Volatile.Read(ref phase) == 0 ? "v1.10.16" : "v1.10.25";
+                        string json = BuildReleaseJson(tag, srv.BaseUrl, zipBytes.Length, false, false, true);
+                        return new LocalHttpServer.HttpResult(200, "application/json", Encoding.UTF8.GetBytes(json));
+                    }
+                    if (path == "/download/v1.10.25/AfuDesk-windows-x64.zip")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "application/zip", zipBytes);
+                    }
+                    if (path == "/download/v1.10.25/AfuDesk-windows-x64.zip.sha256")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "text/plain", Encoding.UTF8.GetBytes(sha + "  AfuDesk-windows-x64.zip\n"));
+                    }
+                    return new LocalHttpServer.HttpResult(404, "text/plain", new byte[0]);
+                });
+
+                using (srv)
+                {
+                    MockProcessHost host = new MockProcessHost();
+                    LauncherOptions opts = new LauncherOptions
+                    {
+                        AppDir = appDir,
+                        ApiUrl = srv.BaseUrl + "/releases/latest",
+                        AllowedUrlPrefix = srv.BaseUrl + "/download/",
+                        CheckIntervalMs = 150,
+                        FileCopier = (s, d) =>
+                        {
+                            if (d.EndsWith("data.bin", StringComparison.OrdinalIgnoreCase))
+                            {
+                                throw new UnauthorizedAccessException("Simulated locked data file");
+                            }
+                            File.Copy(s, d, true);
+                        }
+                    };
+                    LauncherService svc = new LauncherService(opts, host);
+                    using (CancellationTokenSource cts = new CancellationTokenSource())
+                    {
+                        Thread runner = new Thread(() => svc.RunWithPeriodicChecks(cts.Token));
+                        runner.IsBackground = true;
+                        runner.Start();
+
+                        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+                        while (host.StartCount < 1 && DateTime.UtcNow < deadline) Thread.Sleep(20);
+                        AssertTrue(host.StartCount == 1, "Initial app started");
+                        Volatile.Write(ref phase, 1);
+
+                        AssertTrue(host.SecondStartEvent.Wait(10000), "Rolled-back app must be restarted after periodic update failure");
+                        cts.Cancel();
+                        host.ReleaseAllLocks();
+                        AssertTrue(runner.Join(5000), "Runner exited cleanly");
+
+                        AssertEquals("v1-exe", File.ReadAllText(Path.Combine(appDir, "afudesk.exe"), Encoding.UTF8), "Exe remained rolled back to v1");
+                        AssertEquals("v1-data", File.ReadAllText(Path.Combine(appDir, "data.bin"), Encoding.UTF8), "Data remained rolled back to v1");
+                        string log = File.ReadAllText(Path.Combine(appDir, "launcher.log"), Encoding.UTF8);
+                        AssertTrue(log.Contains("[PERIODIC ERROR]"), "Periodic failure logged");
+                    }
+                }
+            }
+            finally
+            {
+                DeleteDirSafe(appDir);
+            }
+        }
+
+        private static void Test_PeriodicCheck_StartAppThrowsOnceAfterUpdate_RecoversWithoutObjectDisposed()
+        {
+            string appDir = CreateTempDir();
+            try
+            {
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "v1-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(appDir, "version.json"), "{\"version\":\"1.10.16\",\"last_check\":0}", Encoding.UTF8);
+
+                string sha;
+                byte[] zipBytes = CreatePackageZip(new Dictionary<string, string>
+                {
+                    { "afudesk.exe", "v2-exe" }
+                }, out sha);
+
+                int phase = 0;
+                LocalHttpServer srv = null;
+                srv = new LocalHttpServer(path =>
+                {
+                    if (path == "/releases/latest")
+                    {
+                        string tag = Volatile.Read(ref phase) == 0 ? "v1.10.16" : "v1.10.25";
+                        string json = BuildReleaseJson(tag, srv.BaseUrl, zipBytes.Length, false, false, true);
+                        return new LocalHttpServer.HttpResult(200, "application/json", Encoding.UTF8.GetBytes(json));
+                    }
+                    if (path == "/download/v1.10.25/AfuDesk-windows-x64.zip")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "application/zip", zipBytes);
+                    }
+                    if (path == "/download/v1.10.25/AfuDesk-windows-x64.zip.sha256")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "text/plain", Encoding.UTF8.GetBytes(sha + "  AfuDesk-windows-x64.zip\n"));
+                    }
+                    return new LocalHttpServer.HttpResult(404, "text/plain", new byte[0]);
+                });
+
+                using (srv)
+                {
+                    MockProcessHost host = new MockProcessHost();
+                    LauncherOptions opts = new LauncherOptions
+                    {
+                        AppDir = appDir,
+                        ApiUrl = srv.BaseUrl + "/releases/latest",
+                        AllowedUrlPrefix = srv.BaseUrl + "/download/",
+                        CheckIntervalMs = 150
+                    };
+                    LauncherService svc = new LauncherService(opts, host);
+                    Exception unhandled = null;
+                    using (CancellationTokenSource cts = new CancellationTokenSource())
+                    {
+                        Thread runner = new Thread(() =>
+                        {
+                            try { svc.RunWithPeriodicChecks(cts.Token); }
+                            catch (Exception ex) { unhandled = ex; }
+                        });
+                        runner.IsBackground = true;
+                        runner.Start();
+
+                        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+                        while (host.StartCount < 1 && DateTime.UtcNow < deadline) Thread.Sleep(20);
+                        AssertTrue(host.StartCount == 1, "Initial app started");
+                        host.FailStartAttempts(1);
+                        Volatile.Write(ref phase, 1);
+
+                        AssertTrue(host.SecondStartEvent.Wait(8000), "App must still recover and restart after one StartApp failure");
+                        cts.Cancel();
+                        host.ReleaseAllLocks();
+                        AssertTrue(runner.Join(5000), "Runner exited cleanly");
+                        AssertTrue(unhandled == null, "No unhandled ObjectDisposedException allowed: " + (unhandled != null ? unhandled.ToString() : ""));
+                        AssertEquals("v2-exe", File.ReadAllText(Path.Combine(appDir, "afudesk.exe"), Encoding.UTF8), "Updated exe active");
+                    }
+                }
+            }
+            finally
+            {
+                DeleteDirSafe(appDir);
+            }
+        }
+
+        private static void Test_SkipStartupCheck_CleansOldLauncherAndLaunchesWithoutApiCall()
+        {
+            string appDir = CreateTempDir();
+            try
+            {
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "current-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(appDir, "AfuDeskLauncher.exe.old"), "stale-old-launcher", Encoding.UTF8);
+
+                int apiCalls = 0;
+                using (LocalHttpServer srv = new LocalHttpServer(_ =>
+                {
+                    Interlocked.Increment(ref apiCalls);
+                    return new LocalHttpServer.HttpResult(500, "text/plain", new byte[0]);
+                }))
+                {
+                    MockProcessHost host = new MockProcessHost();
+                    LauncherOptions opts = new LauncherOptions
+                    {
+                        AppDir = appDir,
+                        ApiUrl = srv.BaseUrl + "/releases/latest",
+                        AllowedUrlPrefix = srv.BaseUrl + "/download/",
+                        SkipStartupCheck = true,
+                        NoWatch = true
+                    };
+                    new LauncherService(opts, host).RunWithPeriodicChecks();
+                    host.ReleaseAllLocks();
+
+                    AssertTrue(apiCalls == 0, "API must not be called on startup when SkipStartupCheck is true");
+                    AssertTrue(host.StartCount == 1, "App launched immediately");
+                    AssertTrue(!File.Exists(Path.Combine(appDir, "AfuDeskLauncher.exe.old")), "Stale .old launcher cleaned up");
+                }
+            }
+            finally
+            {
+                DeleteDirSafe(appDir);
+            }
+        }
+
+        public static int Main(string[] args)
+        {
+            var tests = new List<KeyValuePair<string, Action>>
+            {
+                new KeyValuePair<string, Action>("ParseLatestRelease_GitHubNestedUploader_FindsZipAndSha", Test_ParseLatestRelease_GitHubNestedUploader_FindsZipAndSha),
+                new KeyValuePair<string, Action>("ParseLatestRelease_RejectsDraftPrereleaseMissingShaUntrustedUrlAndOlder", Test_ParseLatestRelease_RejectsDraftPrereleaseMissingShaUntrustedUrlAndOlder),
+                new KeyValuePair<string, Action>("ParseLatestRelease_RejectsUserinfoAndPathTraversalUrls", Test_ParseLatestRelease_RejectsUserinfoAndPathTraversalUrls),
+                new KeyValuePair<string, Action>("VersionComparer_NumericSemverAndPrereleaseRejection", Test_VersionComparer_NumericSemverAndPrereleaseRejection),
+                new KeyValuePair<string, Action>("ParseOptions_Defaults30MinAndParsesOverrides", Test_ParseOptions_Defaults30MinAndParsesOverrides),
+                new KeyValuePair<string, Action>("StartupUpdate_IgnoresRecentLastCheckAndUpdatesFiles", Test_StartupUpdate_IgnoresRecentLastCheckAndUpdatesFiles),
+                new KeyValuePair<string, Action>("StartupUpdate_SupportsNestedAfuDeskZipLayout", Test_StartupUpdate_SupportsNestedAfuDeskZipLayout),
+                new KeyValuePair<string, Action>("Update_RejectsSha256MismatchAndLeavesExistingAppIntact", Test_Update_RejectsSha256MismatchAndLeavesExistingAppIntact),
+                new KeyValuePair<string, Action>("ApplyDirectoryWithRollback_RestoresBackupOnPartialFailure", Test_ApplyDirectoryWithRollback_RestoresBackupOnPartialFailure),
+                new KeyValuePair<string, Action>("ApplyDirectoryWithRollback_RestoresLockedLauncherOnPartialFailure", Test_ApplyDirectoryWithRollback_RestoresLockedLauncherOnPartialFailure),
+                new KeyValuePair<string, Action>("PeriodicCheck_WhileAppRunning_DownloadsStopsReplacesAndRestarts", Test_PeriodicCheck_WhileAppRunning_DownloadsStopsReplacesAndRestarts),
+                new KeyValuePair<string, Action>("PeriodicCheck_RollbackAfterStop_RestartsOldApp", Test_PeriodicCheck_RollbackAfterStop_RestartsOldApp),
+                new KeyValuePair<string, Action>("PeriodicCheck_StartAppThrowsOnceAfterUpdate_RecoversWithoutObjectDisposed", Test_PeriodicCheck_StartAppThrowsOnceAfterUpdate_RecoversWithoutObjectDisposed),
+                new KeyValuePair<string, Action>("OfflineOrHttp500_StillLaunchesExistingApp", Test_OfflineOrHttp500_StillLaunchesExistingApp),
+                new KeyValuePair<string, Action>("ConsecutiveUpdates_WhileLauncherOldLocked_Succeeds", Test_ConsecutiveUpdates_WhileLauncherOldLocked_Succeeds),
+                new KeyValuePair<string, Action>("SkipStartupCheck_CleansOldLauncherAndLaunchesWithoutApiCall", Test_SkipStartupCheck_CleansOldLauncherAndLaunchesWithoutApiCall)
+            };
+
+            int passed = 0;
+            int failed = 0;
+            foreach (KeyValuePair<string, Action> t in tests)
+            {
+                try
+                {
+                    t.Value();
+                    Console.WriteLine("PASS: " + t.Key);
+                    passed++;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine("FAIL: " + t.Key + " -> " + ex.Message);
+                    failed++;
+                }
+            }
+
+            Console.WriteLine(string.Format("SUMMARY: {0} passed, {1} failed, {2} total", passed, failed, tests.Count));
+            return failed == 0 ? 0 : 1;
+        }
+    }
+}

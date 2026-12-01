@@ -132,12 +132,31 @@ jobs:
         run: |
           flutter pub get
           flutter build windows --release --dart-define=AFUDESK_GOOGLE_DESKTOP_CLIENT_ID=${{ vars.AFUDESK_GOOGLE_DESKTOP_CLIENT_ID }} --dart-define=AFUDESK_GOOGLE_DESKTOP_CLIENT_SECRET=${{ secrets.AFUDESK_GOOGLE_DESKTOP_CLIENT_SECRET }}
+      - name: Windows launcher testleri
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launcher_test.ps1
+      - name: Windows launcher derle
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launcher_derle.ps1 -OutPath app/build/windows/x64/runner/Release/AfuDeskLauncher.exe
       - name: Windows paketi hazırla (AfuDesk-windows-x64.zip)
         shell: pwsh
         working-directory: app/build/windows/x64/runner/Release
         run: |
-          # afudesk.exe, afudesk_kopru.dll ve data klasörü kökte olacak şekilde paketle
-          Compress-Archive -Path * -DestinationPath "$env:GITHUB_WORKSPACE\AfuDesk-windows-x64.zip" -Force
+          # afudesk.exe, AfuDeskLauncher.exe, afudesk_kopru.dll ve data klasörü kökte olacak şekilde paketle
+          if (-not (Test-Path -LiteralPath 'AfuDeskLauncher.exe' -PathType Leaf)) {
+            throw 'AfuDeskLauncher.exe eksik'
+          }
+          $zipPath = "$env:GITHUB_WORKSPACE\AfuDesk-windows-x64.zip"
+          Compress-Archive -Path * -DestinationPath $zipPath -Force
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $entries = $zip.Entries | ForEach-Object { $_.FullName }
+            if ($entries -notcontains 'afudesk.exe') { throw 'Zip icinde afudesk.exe eksik' }
+            if ($entries -notcontains 'AfuDeskLauncher.exe') { throw 'Zip icinde AfuDeskLauncher.exe eksik' }
+          } finally {
+            $zip.Dispose()
+          }
       - name: SHA-256 hesapla
         shell: pwsh
         run: |
