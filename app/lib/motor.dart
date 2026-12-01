@@ -136,6 +136,9 @@ abstract class Motor {
   bool get sesSurucuYok;
   bool get sesHostEski;
   String cihazAdi();
+  String cekirdekSurumu();
+  Future<void> cihazAdiYukle();
+  Future<void> cihazAdiAyarla(String ad);
 
   /// Bu cihaz ekranını paylaşabilir mi (şimdilik yalnız masaüstü).
   bool get baglantiVerilebilir;
@@ -143,8 +146,14 @@ abstract class Motor {
   /// Dokunmatik kontrol kipi (telefon/tablet).
   bool get dokunmatik;
 
+  /// Masaüstünde arka planda kayıtlı cihaz bağlantıları dinleniyor mu?
+  bool get arkaPlanAcik;
+
   /// Uygulama açıkken arka planda dinle: kayıtlı cihazlar kod olmadan (onayla) bağlanabilir.
   void arkaPlanBaslat();
+
+  /// Arka planda gelen bağlantıları dinlemeyi tamamen durdurur (`rust.hostDurdur`).
+  Future<void> arkaPlanDurdur();
 
   /// Host olayları (arka plan dahil); onay penceresini uygulama kökü gösterir.
   Stream<HostOlay> get hostOlaylari;
@@ -154,6 +163,7 @@ abstract class Motor {
     required String ad,
     String parola = '',
     bool upnp = true,
+    bool yeniKod = false,
   });
   Future<void> hostKabul({
     required bool kontrol,
@@ -204,6 +214,8 @@ abstract class Motor {
 
 /// Gerçek motor: Rust çekirdeği (flutter_rust_bridge).
 class RustMotor implements Motor {
+  String? _ozelCihazAdi;
+
   @override
   bool get sesDestegi => Platform.isAndroid && rust.izleyiciSesDestegi();
   @override
@@ -217,48 +229,133 @@ class RustMotor implements Motor {
   bool get dokunmatik => Platform.isAndroid || Platform.isIOS;
 
   @override
-  String cihazAdi() => rust.cihazAdi();
+  String cihazAdi() {
+    final ozel = _ozelCihazAdi?.trim();
+    if (ozel != null && ozel.isNotEmpty) return ozel;
+    return rust.cihazAdi();
+  }
+
+  @override
+  String cekirdekSurumu() => rust.surum();
+
+  @override
+  Future<void> cihazAdiYukle() async {
+    try {
+      final kayit = (await yerelAyarOku('cihazAdi'))?.trim();
+      _ozelCihazAdi = (kayit == null || kayit.isEmpty) ? null : kayit;
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> cihazAdiAyarla(String ad) async {
+    final temiz = ad.trim();
+    _ozelCihazAdi = temiz.isEmpty ? null : temiz;
+    try {
+      await yerelAyarYaz('cihazAdi', _ozelCihazAdi ?? '');
+    } catch (_) {}
+    if (_arkaPlan && baglantiVerilebilir && _bagli == null) {
+      _hostBaslatIc(
+        ad: cihazAdi(),
+        parola: _sonHostParola,
+        upnp: _sonHostUpnp,
+        sifirla: true,
+      );
+    }
+  }
 
   final _hostOlay = StreamController<HostOlay>.broadcast();
+  StreamSubscription<rust.HostOlayi>? _hostAbonelik;
   HostOlay? _sonHazir, _bagli;
   bool _arkaPlan = false;
+  bool _kodEkraniAcik = false;
+  int _hostNesli = 0;
+  String _sonHostParola = '';
+  bool _sonHostUpnp = true;
+
+  @override
+  bool get arkaPlanAcik => _arkaPlan;
+
+  /// Host akışı aboneliğini iptal eder ve olay denetleyicisini kapatır.
+  Future<void> dispose() async {
+    final hostCalisiyordu = _arkaPlan;
+    _arkaPlan = false;
+    final abonelik = _hostAbonelik;
+    _hostAbonelik = null;
+    _hostNesli++;
+    final kapandi = _hostOlay.close();
+    await abonelik?.cancel();
+    await kapandi;
+    // Yalnız bu motor host başlattıysa: Rust host + UPnP açık kalmasın.
+    if (hostCalisiyordu) await rust.hostDurdur();
+  }
 
   @override
   Stream<HostOlay> get hostOlaylari => _hostOlay.stream;
 
-  @override
-  void arkaPlanBaslat() {
-    if (_arkaPlan || !baglantiVerilebilir) return;
+  void _hostBaslatIc({
+    String? ad,
+    String parola = '',
+    bool upnp = true,
+    bool sifirla = false,
+  }) {
+    if (sifirla) {
+      _arkaPlan = false;
+      _sonHazir = null;
+      _bagli = null;
+    }
+    if (_arkaPlan || !baglantiVerilebilir || _hostOlay.isClosed) return;
     _arkaPlan = true;
-    rust.hostBaslat(ad: cihazAdi(), parola: '', upnp: true).listen((o) {
-      final h = HostOlay(
-        o.tur,
-        kod: o.kod,
-        parola: o.parola,
-        erisim: o.erisim,
-        ad: o.ad,
-        metin: o.metin,
-        kontrol: o.kontrol,
-        pano: o.pano,
-        dosya: o.dosya,
-        yol: o.yol,
-        oyunKolu: o.oyunKolu,
-        kayitli: o.kayitli,
-      );
-      switch (h.tur) {
-        case 'hazir':
-          _sonHazir = h;
-        case 'baglandi':
-          _bagli = h;
-        case 'koptu':
-          _bagli = null;
-        case 'hata':
-          // Başlatılamadı: "Tekrar dene" yeniden başlatabilsin.
-          _bagli = null;
-          _arkaPlan = false;
-      }
-      _hostOlay.add(h);
-    });
+    _sonHostParola = parola;
+    _sonHostUpnp = upnp;
+    final nesil = ++_hostNesli;
+    unawaited(_hostAbonelik?.cancel());
+    _hostAbonelik = rust
+        .hostBaslat(ad: ad ?? cihazAdi(), parola: parola, upnp: upnp)
+        .listen((o) {
+          if (nesil != _hostNesli) return;
+          final h = HostOlay(
+            o.tur,
+            kod: o.kod,
+            parola: o.parola,
+            erisim: o.erisim,
+            ad: o.ad,
+            metin: o.metin,
+            kontrol: o.kontrol,
+            pano: o.pano,
+            dosya: o.dosya,
+            yol: o.yol,
+            oyunKolu: o.oyunKolu,
+            kayitli: o.kayitli,
+          );
+          switch (h.tur) {
+            case 'hazir':
+              _sonHazir = h;
+              if (_kodEkraniAcik) rust.hostKodAc(acik: true);
+            case 'baglandi':
+              _bagli = h;
+            case 'koptu':
+              _bagli = null;
+            case 'hata':
+              // Başlatılamadı: "Tekrar dene" yeniden başlatabilsin.
+              _bagli = null;
+              _arkaPlan = false;
+          }
+          if (!_hostOlay.isClosed) _hostOlay.add(h);
+        });
+  }
+
+  @override
+  void arkaPlanBaslat() => _hostBaslatIc();
+
+  @override
+  Future<void> arkaPlanDurdur() async {
+    _arkaPlan = false;
+    _sonHazir = null;
+    _bagli = null;
+    _hostNesli++;
+    _kodEkraniAcik = false;
+    rust.hostKodAc(acik: false);
+    await rust.hostDurdur();
   }
 
   @override
@@ -266,8 +363,11 @@ class RustMotor implements Motor {
     required String ad,
     String parola = '',
     bool upnp = true,
+    bool yeniKod = false,
   }) async* {
-    arkaPlanBaslat();
+    _kodEkraniAcik = true;
+    final yeniden = yeniKod || parola != _sonHostParola || upnp != _sonHostUpnp;
+    _hostBaslatIc(ad: ad, parola: parola, upnp: upnp, sifirla: yeniden);
     rust.hostKodAc(acik: true);
     // Sayfa sonradan açıldı: son durumu (bağlı oturum ya da geçerli kod) hemen göster.
     final son = _bagli ?? _sonHazir;
@@ -292,7 +392,10 @@ class RustMotor implements Motor {
   @override
   Future<void> hostKes() => rust.hostKes();
   @override
-  Future<void> hostDurdur() async => rust.hostKodAc(acik: false);
+  Future<void> hostDurdur() async {
+    _kodEkraniAcik = false;
+    rust.hostKodAc(acik: false);
+  }
 
   @override
   Stream<IzleyiciOlay> baglan({

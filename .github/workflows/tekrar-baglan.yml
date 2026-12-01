@@ -1,0 +1,87 @@
+name: Tekrar baglanma testi
+
+# Gerçek AfuDesk APK (emülatör) + gerçek ağ + sahte ekranlı host:
+# kodla bağlan -> geri çık -> tekrar bağlan. Eski 1.10.22 ile yeni dal karşılaştırılır.
+on:
+  push:
+    branches: ["fix/beyaz-ekran-1.10.20"]
+    paths: [".github/workflows/tekrar-baglan.yml", ".github/kabul/tekrar_baglan.py", "rust/examples/sahte_host.rs"]
+  workflow_dispatch:
+
+jobs:
+  tekrar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.44.9
+          channel: stable
+      - name: Linux sistem kütüphaneleri
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libclang-dev libwayland-dev libxkbcommon-dev libpipewire-0.3-dev libspa-0.2-dev libgbm-dev libdrm-dev libudev-dev libegl-dev libdbus-1-dev libasound2-dev libx11-dev libxcb1-dev libxrandr-dev libxtst-dev
+      - name: Sahte host derle ve başlat
+        run: |
+          cd rust && cargo build --release --example sahte_host
+          cd .. && mkdir -p kabul/host
+          nohup rust/target/release/examples/sahte_host kabul/host > kabul/host.log 2>&1 &
+          for i in $(seq 1 60); do [ -f kabul/host/kod.txt ] && break; sleep 1; done
+          cat kabul/host.log
+      - name: İmza anahtarı
+        working-directory: app/android
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PAROLA: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > afudesk.p12
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=afudesk\nkeyPassword=%s\n' \
+            "$PWD/afudesk.p12" "$KEYSTORE_PAROLA" "$KEYSTORE_PAROLA" > key.properties
+      - name: Yeni APK derle
+        working-directory: app
+        env:
+          AFUDESK_GOOGLE_WEB_CLIENT_ID: ${{ vars.AFUDESK_GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          flutter pub get
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk ../yeni.apk
+      - name: Eski APK (1.10.22)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v1.10.22 -R "${{ github.repository }}" -p AfuDesk-android.apk -O eski.apk
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            python3 .github/kabul/tekrar_baglan.py yeni.apk yeni 3 || true
+            adb uninstall com.afu.afudesk || true
+            sleep 90
+            python3 .github/kabul/tekrar_baglan.py eski.apk v1.10.22 3 || true
+      - name: Sonuç
+        if: always()
+        run: |
+          cat kabul/host.log | tail -40
+          cat kabul/tekrar_*/rapor.txt
+          grep -q "SONUC yeni: 3/3" kabul/tekrar_yeni/rapor.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tekrar-baglan
+          path: kabul/

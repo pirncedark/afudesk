@@ -27,6 +27,7 @@ abstract class HesapServisi extends ChangeNotifier {
   Stream<List<Cihaz>> get aktifBaglantilar;
   Future<void> girisYap();
   Future<void> cikisYap();
+  Future<void> duraklat();
   Future<List<Cihaz>> bilgisayarlarim();
   Future<void> uzaktanErisimAyarla(bool acik);
   Future<void> baglan(String cihazId, {bool terminalleBasla = false});

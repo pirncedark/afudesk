@@ -7,6 +7,7 @@ import 'package:afudesk/main.dart';
 import 'package:afudesk/motor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:afudesk/sayfalar/oyun_modu.dart';
 
 import 'sahte_motor.dart';
 
@@ -113,13 +114,13 @@ void main() {
       cihazlar: [const Cihaz(id: 'ev', ad: 'Ev bilgisayarı', cevrimici: true)],
     );
     await ac(t, servis);
-    await t.tap(find.widgetWithText(OutlinedButton, 'Oyun modu'));
+    await t.tap(find.widgetWithText(TextButton, 'Oyun Modu'));
     await t.pumpAndSettle();
-    expect(find.text('Canlı ölçümler'), findsOneWidget);
+    expect(find.byType(OyunModuSayfasi), findsOneWidget);
     expect(servis.baglantilar, isEmpty);
     await t.pageBack();
     await t.pumpAndSettle();
-    await t.tap(find.widgetWithText(FilledButton, 'Masaüstü'));
+    await t.tap(find.text('Ev bilgisayarı'));
     await t.pumpAndSettle();
     expect(servis.baglantilar.single.id, 'ev');
     expect(servis.sonTerminalleBasla, isFalse);

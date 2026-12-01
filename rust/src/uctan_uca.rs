@@ -1502,6 +1502,7 @@ async fn kabul_kesintisiz_oturum() {
     let mut rss = Vec::new();
     let mut sonraki_olcum = std::time::Instant::now();
     let mut x = 0.0f32;
+    let mut girdi_toplam = 0usize;
     while std::time::Instant::now() < bitis {
         match tokio::time::timeout(Duration::from_secs(1), i.olaylar.recv()).await {
             Ok(Some(o)) => {
@@ -1522,12 +1523,20 @@ async fn kabul_kesintisiz_oturum() {
         i.gonder(Girdi::FareKonum { x, y: 0.5 }).await;
         assert!(son_olay.elapsed() < Duration::from_secs(30), "30 sn olay yok");
         if std::time::Instant::now() >= sonraki_olcum {
+            // Sahte host her girdiyi listede tutar; bellek ölçümüne karışmasın diye
+            // sayıp boşalt (uygulamanın kendi belleği ölçülsün).
+            {
+                let mut g = girdiler.lock().unwrap();
+                girdi_toplam += g.len();
+                g.clear();
+                g.shrink_to_fit();
+            }
             rss.push(rss_kb());
             sonraki_olcum += Duration::from_secs(60);
         }
     }
     assert!(!i.kapali_mi(), "oturum sonunda bağlantı kapalı");
-    let girdi = girdiler.lock().unwrap().len();
+    let girdi = girdi_toplam + girdiler.lock().unwrap().len();
     println!(
         "KABUL oturum dakika={dakika} kare={kare} olay={olay} girdi_host={girdi} en_uzun_bosluk_ms={} rss_kb_dakikalik={rss:?}",
         en_uzun_bosluk.as_millis()

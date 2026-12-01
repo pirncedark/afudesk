@@ -24,6 +24,7 @@ class GercekHesapServisi extends HesapServisi {
     required this.islem,
     required this.googleBaglan,
     required this.kes,
+    this.izleyiciKes,
     required Stream<HostOlay> hostOlaylari,
     required this.platformGirisi,
     required this.tarayiciAc,
@@ -65,6 +66,7 @@ class GercekHesapServisi extends HesapServisi {
       await motor.hostKes();
       await motor.izleyiciKapat();
     },
+    izleyiciKes: motor.izleyiciKapat,
     hostOlaylari: motor.hostOlaylari,
     platformGirisi: (nonce, {bool sessiz = false}) async => Map<String, dynamic>.from(
       (await const MethodChannel(
@@ -78,6 +80,10 @@ class GercekHesapServisi extends HesapServisi {
   final Future<String> Function(String, String) islem;
   final Stream<IzleyiciOlay> Function(String) googleBaglan;
   final Future<void> Function() kes;
+
+  /// Otomatik yeniden denemede yalnız giden izleyiciyi kapatır; bu PC'ye bağlı
+  /// başkasının (gelen) oturumu düşmesin. Verilmezse [kes] kullanılır.
+  final Future<void> Function()? izleyiciKes;
   final Future<Map<String, dynamic>> Function(String nonce, {bool sessiz}) platformGirisi;
   final Future<bool> Function(String) tarayiciAc;
   final Future<void> Function(GoogleHatasi) taniYaz;
@@ -213,6 +219,7 @@ class GercekHesapServisi extends HesapServisi {
     }
   }
 
+  @override
   Future<void> duraklat() async {
     _oturumNesli++;
     _duraklatildi = true;
@@ -329,6 +336,8 @@ class GercekHesapServisi extends HesapServisi {
 
   @override
   Future<void> baglan(String cihazId, {bool terminalleBasla = false}) async {
+    // Çıkış/duraklatma/kesme nesli artırır; await sırasında olduysa bu bağlantı kurulmaz.
+    final onceki = _baglantiNesli;
     final cihaz = (await bilgisayarlarim())
         .where((c) => c.id == cihazId && c.cevrimici)
         .firstOrNull;
@@ -337,6 +346,7 @@ class GercekHesapServisi extends HesapServisi {
         'Bilgisayara ulaşılamadı, açık olduğunu kontrol et.',
       );
     }
+    if (onceki != _baglantiNesli || _kapali) return;
     final nesil = ++_baglantiNesli;
     oturumAc!(cihaz, () async* {
       var deneme = 0;
@@ -355,7 +365,7 @@ class GercekHesapServisi extends HesapServisi {
                 // Stop the core's longer resume loop; this account stream owns
                 // exactly three fresh connection attempts with 1/2/4s waits.
                 tekrar = true;
-                await kes();
+                await (izleyiciKes ?? kes)();
                 break;
               }
               if (o.tur == 'hata' && deneme > 0) {

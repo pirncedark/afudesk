@@ -3,3 +3,10 @@
 2026-11-30 · ipucu alt çubuğu kapatmıyor (UX) · v1.10.22
 2026-11-30 · geri çıkınca tekrar bağlanamama: kapat() Tokio dışı panik + kilit zehirlenmesi düzeltildi · v1.10.23
 2026-11-30 · Oyun Modu A2.0: LICENSE-MIT + THIRD_PARTY_NOTICES + Android Google girişi tarayıcı OAuth PKCE (Custom Tabs, GMS kaldırıldı) · feature/game-mode
+2026-11-30 · geri çıkınca tekrar bağlanamama düzeltildi + kabul testleri geçti · v1.10.23 yayında
+2026-12-01 · masaüstü AfuDeskLauncher kök neden düzeltmesi (gerçek JSON ayrıştırıcı, açılış + 30 dk periyodik güncelleme, yedekli/rollback kurulum, otomatik yeniden açılış, release.yml Windows paketine launcher dahil) · fix/masaustu-guncelleme (launcher 16/16, guncelleme_test 19/19)
+2026-12-01 · WGC on_closed/xcap yedeği, zehirli kilit kurtarma, MTA spawn_blocking cable_var, ölü mikrofon işçisi temizliği · 216/216 Rust testi geçti
+2026-12-01 · host KOD_ACIK, FIFO girdi kuyruğu, RustMotor dispose/teardown, Android mikrofon/pano/cache düzeltmeleri · cargo 17/17, flutter 236/236, kotlin ok (tek commit, push yok)
+2026-12-01 · Glory Glass ekranları, uygulama ikonları ve bağlantı denetimleri tamamlandı · Flutter 3.44.9 analizi temiz, 243 test geçti.
+2026-12-01 · 1.10.24: Glory Glass sarı-siyah tema + masaüstü launcher oto güncelleme + Codex 4'lü taramanın 41 düzeltmesi (Sonnet) · rust 216, köprü 18, flutter 23/24 dosya
+2026-12-01 · 1.10.25: release/1.10.24 birleşti, Oyun Modu kartı + Glory Glass oyun/Sunshine ekranları, sahte ölçüm kaldırıldı · feature/game-mode (push yok)

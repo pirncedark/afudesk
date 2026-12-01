@@ -227,11 +227,13 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
               ('Codec', _codecAdlari[_codec]!),
               ('Bitrate', _manuel ? '${_mbps.text} Mbps' : 'Otomatik'),
             ])
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: Column(children: [Text(ad), Text(deger)]),
+              CamKatman.yuzen(
+                yaricap: 14,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
                 ),
+                child: Column(children: [Text(ad), Text(deger)]),
               ),
           ],
         ),
@@ -240,7 +242,10 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
   }
 
   Widget _ayarlar() {
-    return ExpansionTile(
+    return CamKatman.arka(
+      margin: const EdgeInsets.only(top: 14),
+      child: ExpansionTile(
+      expansionAnimationStyle: gloryAnimasyonStili(context),
       title: const Text('Gelişmiş'),
       childrenPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       children: [
@@ -288,18 +293,18 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
           onChanged: (v) => setState(() => _surround = v),
         ),
         if (_kurulu == true)
-          TextButton(
+          OutlinedButton(
             onPressed: _mesgul ? null : () => _calistir(oyun.oyunEslesmeAc),
             child: const Text('Moonlight ile eşleştir'),
           ),
       ],
-    );
+    ));
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Oyun modu')),
-    body: SafeArea(
+    appBar: const GloryCamAppBar(title: Text('Oyun Modu')),
+    body: GloryZemin(child: SafeArea(
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
@@ -372,18 +377,17 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
                   ),
                 if (_windows) _ayarlar(),
                 if (_android)
-                  const ListTile(
-                    title: Text('Oyun ayarları'),
-                    subtitle: Text(
-                      'Görüntü ve ses ayarlarını Moonlight’ta seçebilirsin.',
+                  const CamKatman(
+                    margin: EdgeInsets.only(top: 14),
+                    child: ListTile(
+                      title: Text('Oyun ayarları'),
+                      subtitle: Text(
+                        'Görüntü ve ses ayarlarını Moonlight’ta seçebilirsin.',
+                      ),
                     ),
                   ),
-                const ListTile(
-                  title: Text('Canlı ölçümler'),
-                  subtitle: Text('Gecikme  —     FPS  —'),
-                ),
                 if (_windows)
-                  TextButton(
+                  OutlinedButton(
                     onPressed: () => sunshineAc(context),
                     child: const Text('Bu bilgisayarda Sunshine'),
                   ),
@@ -392,6 +396,6 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
           ),
         ),
       ),
-    ),
+    )),
   );
 }

@@ -134,7 +134,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
   Widget build(BuildContext context) {
     final bilgi = _bilgi;
     return Scaffold(
-      appBar: AppBar(
+      appBar: GloryCamAppBar(
         title: const Text('Bu bilgisayarda Sunshine'),
         actions: [
           IconButton(
@@ -144,7 +144,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
           ),
         ],
       ),
-      body: SafeArea(
+      body: GloryZemin(child: SafeArea(
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 560),
@@ -174,7 +174,10 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
                     null => 'Servis durumu: —',
                   }),
                   if (bilgi.kodlayicilar.isNotEmpty)
-                    ExpansionTile(
+                    CamKatman.arka(
+                      margin: const EdgeInsets.only(top: 12),
+                      child: ExpansionTile(
+                      expansionAnimationStyle: gloryAnimasyonStili(context),
                       title: const Text('Gelişmiş'),
                       children: [
                         ListTile(
@@ -184,12 +187,12 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
                           subtitle: Text(bilgi.kodlayicilar.join(', ')),
                         ),
                       ],
-                    ),
+                    )),
                   if (!bilgi.sunshineYerel) ...[
                     const Text(
                       'Eşleştirmek için Sunshine ayarlarında yönetim erişimini yalnız bu bilgisayarla sınırla.',
                     ),
-                    FilledButton(
+                    OutlinedButton(
                       onPressed: bilgi.yonetimPortu == null
                           ? null
                           : () => _sayfaAc(
@@ -258,7 +261,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
             ),
           ),
         ),
-      ),
+      )),
     );
   }
 }

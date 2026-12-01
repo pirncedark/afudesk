@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../guncelleme.dart';
 import '../aktif_sayac.dart';
+import '../tema.dart';
 
 /// Açılışta, uygulamaya dönüşte ve günde bir denetler; kurulum Ayarlar'dan yapılır.
 class GuncelleKarti extends StatefulWidget {
@@ -49,8 +50,9 @@ class _GuncelleKartiDurum extends State<GuncelleKarti>
     try {
       acik = await _otomatikDenetim();
     } catch (_) {}
+    if (!mounted) return;
     _ayarOkundu = true;
-    if (mounted && acik) _bak();
+    if (acik) _bak();
     // Sayaç güncelleme denetiminden bağımsızdır; yalnız "Sayaca katıl" kapatılınca durur.
     if (widget.servis == null && (Platform.isAndroid || Platform.isWindows)) {
       unawaited(() async {
@@ -125,11 +127,15 @@ class _GuncelleKartiDurum extends State<GuncelleKarti>
         );
       }
       if (_servis.yayin == null) return const SizedBox.shrink();
-      return Card(
+      return CamKatman.yuzen(
         key: const Key('guncelle_karti'),
+        yaricap: 16,
+        margin: const EdgeInsets.only(bottom: 14),
         child: ListTile(
-          dense: true,
-          leading: const Icon(Icons.system_update),
+          leading: Icon(
+            Icons.system_update,
+            color: GloryCamTemasi.of(context).vurguMetin,
+          ),
           title: const Text('Yeni sürüm hazır — dokun'),
           trailing: const Icon(Icons.chevron_right),
           onTap: ac,

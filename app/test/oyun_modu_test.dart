@@ -52,7 +52,7 @@ void main() {
       );
     await t.pumpWidget(MaterialApp(home: AnaSayfa(motor: motor)));
     await t.pump();
-    expect(find.text('Masaüstü'), findsOneWidget);
+    expect(find.text('Oyun Modu'), findsWidgets);
     await t.tap(find.byKey(const Key('kayitli_oyun_0')));
     await t.pumpAndSettle();
     final ekran = t.widget<OyunModuSayfasi>(find.byType(OyunModuSayfasi));
@@ -67,6 +67,37 @@ void main() {
     await t.tap(find.byKey(const Key('kayitli_baglan_0')));
     await t.pump();
     expect(motor.cagrilar, contains('kayitliBaglan:ev-id'));
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('Ana ekran Oyun Modu kartı tek cihazda doğrudan açar', (t) async {
+    t.view.physicalSize = const Size(1100, 1400);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final motor = SahteMotor()
+      ..kayitli.add(
+        KayitliCihaz('ev-id', 'Oyun Bilgisayarı', DateTime.now(), acik: true),
+      );
+    await t.pumpWidget(MaterialApp(home: AnaSayfa(motor: motor)));
+    await t.pump();
+    await t.tap(find.byKey(const Key('secenek_oyun')));
+    await t.pumpAndSettle();
+    expect(t.widget<OyunModuSayfasi>(find.byType(OyunModuSayfasi)).hedef, 'ev-id');
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('Ana ekran Oyun Modu kartı cihaz yokken yönlendirir', (t) async {
+    t.view.physicalSize = const Size(1100, 1400);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(MaterialApp(home: AnaSayfa(motor: SahteMotor())));
+    await t.pump();
+    await t.tap(find.byKey(const Key('secenek_oyun')));
+    await t.pump();
+    expect(find.textContaining('Önce bir bilgisayara bağlan'), findsOneWidget);
+    expect(find.byType(OyunModuSayfasi), findsNothing);
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 1));
   });

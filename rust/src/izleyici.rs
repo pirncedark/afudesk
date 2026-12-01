@@ -149,7 +149,10 @@ impl Izleyici {
         self.ses_host_eski.load(Ordering::SeqCst)
     }
     fn simdiki(&self) -> Baglanti {
-        self.baglanti.lock().expect("kilit").clone()
+        self.baglanti
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Girdi kuyruğu doluysa (yavaş ağ) fare hareketleri düşürülür, diğerleri beklenir.
@@ -562,7 +565,7 @@ impl Gozetmen {
             }
             match self.yeniden_kur(jeton.as_deref().unwrap_or_default()).await {
                 Some((c2, w2, r2)) => {
-                    *self.baglanti.lock().expect("kilit") = c2.clone();
+                    *self.baglanti.lock().unwrap_or_else(|e| e.into_inner()) = c2.clone();
                     (c, w, r) = (c2, w2, r2);
                 }
                 None => break "Bağlantı koptu; yeniden bağlanılamadı.".into(),
@@ -834,16 +837,13 @@ impl Gozetmen {
                     Some(Kontrol::SaatCevap { izleyici_ms, host_ms }) => {
                         if izleyici_ms == protokol::SES_SOR {
                             if ses_yanitlandi { continue; }
-                            if ses_yoklama.elapsed() >= Duration::from_secs(2) {
-                                ses_yoklama_zaman_asimi(ses_yoklama.elapsed(), false, &self.ses_host_eski);
-                                ses_yanitlandi = true;
-                                continue;
-                            }
+                            // 2 sn'yi geçen yanıt atılmaz: zaman aşımı geçicidir, geç gelen
+                            // geçerli yanıt "eski host" işaretini düzeltir.
                             ses_yanitlandi = true;
                         }
                         saat_cevabini_isle(
                             izleyici_ms, host_ms, unix_ms(),
-                            izinler.kontrol && ses_yoklama.elapsed() < Duration::from_secs(2),
+                            izinler.kontrol,
                             &self.ses_yetenegi, &self.ses_surucu_yok, &self.ses_host_eski, &self.saat_farki, &self.saat_esitlendi,
                         );
                     }

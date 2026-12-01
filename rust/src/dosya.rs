@@ -222,7 +222,11 @@ struct SurenKaydi<'a>(&'a Alici, [u8; 16]);
 
 impl Drop for SurenKaydi<'_> {
     fn drop(&mut self) {
-        self.0.surenler.lock().unwrap().remove(&self.1);
+        self.0
+            .surenler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
     }
 }
 
@@ -276,7 +280,12 @@ async fn al_ic(
     if !alici.izin {
         return Err(ret(IZIN_YOK));
     }
-    if !alici.surenler.lock().unwrap().insert(kimlik) {
+    if !alici
+        .surenler
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(kimlik)
+    {
         return Err(ret("Bu dosya zaten aktarılıyor."));
     }
     let _kayit = SurenKaydi(alici, kimlik);
@@ -345,6 +354,26 @@ async fn al_ic(
     tamamla(&yarim, &ad, &alici.klasor, &gorsel_klasoru()).await
 }
 
+/// Hedef adı atomik ayırır: boş dosya `create_new` ile oluşturulur; eşzamanlı başka
+/// bir aktarım aynı adı almışsa sonraki numarayla denenir. Sonraki rename/copy bu
+/// yer tutucunun üzerine yazar.
+async fn hedef_ayir(klasor: &Path, ad: &str) -> std::io::Result<(String, PathBuf)> {
+    loop {
+        let aday = cakismasiz_ad(ad, |a| klasor.join(a).exists());
+        let yol = klasor.join(&aday);
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&yol)
+            .await
+        {
+            Ok(_) => return Ok((aday, yol)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Yalnız izin kontrolü ve SHA-256 doğrulaması tamamlandıktan sonra çağrılır.
 async fn tamamla(
     yarim: &Path,
@@ -362,8 +391,7 @@ async fn tamamla(
         normal
     };
     tokio::fs::create_dir_all(klasor).await?;
-    let son_ad = cakismasiz_ad(ad, |a| klasor.join(a).exists());
-    let hedef = klasor.join(&son_ad);
+    let (son_ad, hedef) = hedef_ayir(klasor, ad).await?;
     if let Err(e) = tokio::fs::rename(yarim, &hedef).await {
         // İndirilenler ile yönlendirilmiş Masaüstü farklı diskte olabilir.
         if e.kind() != std::io::ErrorKind::CrossesDevices && e.raw_os_error() != Some(17) {
@@ -585,6 +613,17 @@ mod testler {
         std::fs::remove_dir_all(&k).unwrap();
     }
 
+    #[tokio::test]
+    async fn eszamanli_hedef_ayirma_ayri_ad_verir() {
+        let k = std::env::temp_dir().join(format!("afudesk_ayir_{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&k).unwrap();
+        let (a, b) = tokio::join!(hedef_ayir(&k, "x.txt"), hedef_ayir(&k, "x.txt"));
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_ne!(a.0, b.0);
+        assert!(a.1.exists() && b.1.exists());
+        std::fs::remove_dir_all(&k).unwrap();
+    }
+
     #[test]
     fn devam_noktasi_hesabi() {
         assert_eq!(devam_noktasi(None, 100), 0);
@@ -612,5 +651,32 @@ mod testler {
     #[test]
     fn varsayilan_klasor_afudesk_ile_biter() {
         assert!(varsayilan_klasor().ends_with("AfuDesk"));
+    }
+
+    #[test]
+    fn zehirli_kilit_drop_panik_atmaz() {
+        let alici = Alici::new(PathBuf::from("."), true);
+        let kimlik = [7u8; 16];
+        alici
+            .surenler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(kimlik);
+
+        let a = alici.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = a.surenler.lock().unwrap();
+            panic!("kilit zehirlendi");
+        })
+        .join();
+        assert!(alici.surenler.is_poisoned());
+
+        let kayit = SurenKaydi(&alici, kimlik);
+        drop(kayit);
+        assert!(alici
+            .surenler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty());
     }
 }

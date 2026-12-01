@@ -46,9 +46,18 @@ class MainActivity : FlutterActivity() {
     private var gorselHazir = false
     private val bekleyenGorseller = mutableListOf<String>()
     private val gorselIsci = Executors.newSingleThreadExecutor()
+    // Mikrofon aç/kapat sırası: eski kayıt bırakılmadan yenisi açılmaz, UI thread beklemez.
+    private val sesIsleri = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!paylasimKlasoruTemizlendi) {
+            paylasimKlasoruTemizlendi = true
+            // Önceki süreçten kalan paylaşım kopyaları; tek iş parçacığı yeni kopyadan önce siler.
+            gorselIsci.execute {
+                File(cacheDir, "paylasilan_gorseller").listFiles()?.forEach { it.delete() }
+            }
+        }
         paylasilanGorseliAl(intent)
     }
 
@@ -132,61 +141,97 @@ class MainActivity : FlutterActivity() {
         android.widget.Toast.makeText(this, mesaj, android.widget.Toast.LENGTH_LONG).show()
     }
 
+    private fun eskiKaydiDurdur() {
+        val eski = kayit
+        val isci = sesIsci
+        kayit = null
+        sesIsci = null
+        // stop() bekleyen read'i bitirir; işçi kendi kaydını bırakır.
+        try { eski?.stop() } catch (_: Exception) { }
+        try { isci?.join(500) } catch (_: InterruptedException) { }
+    }
+
     private fun mikrofonDurdur() {
         sesNesli++
         sesCalisiyor = false
-        val eski = kayit
-        try { eski?.stop() } catch (_: Exception) { }
-        sesIsci?.join(500)
-        sesIsci = null
-        // Worker releases its own recorder after the blocking read ends.
-        kayit = null
+        try {
+            sesIsleri.execute { eskiKaydiDurdur() }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // onDestroy sonrası çağrıda executor kapanmış olabilir.
+        }
     }
 
-    private fun mikrofonBaslat() {
-        if (sesCalisiyor) return
+    private fun mikrofonBaslat(result: MethodChannel.Result) {
+        if (sesCalisiyor) { result.success(null); return }
         check(sesAkisi != null)
-        val tampon = maxOf(2560, AudioRecord.getMinBufferSize(16000,
-            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT))
-        val yeni = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, tampon)
-        try {
-            check(yeni.state == AudioRecord.STATE_INITIALIZED)
-            yeni.startRecording()
-            check(yeni.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-        } catch (e: Exception) { yeni.release(); throw e }
-        kayit = yeni
         sesCalisiyor = true
         val nesil = ++sesNesli
-        sesIsci = Thread({
-            try {
-                var parca = ByteArray(640)
-                var dolu = 0
-                while (sesCalisiyor && sesNesli == nesil) {
-                    val n = yeni.read(parca, dolu, 640 - dolu)
-                    if (n <= 0) break
-                    dolu += n
-                    if (dolu == 640) {
-                        val hazir = parca
-                        runOnUiThread {
-                            if (sesNesli == nesil && sesCalisiyor) sesAkisi?.success(hazir)
+        try {
+            sesIsleri.execute {
+                eskiKaydiDurdur()
+                if (sesNesli != nesil) { runOnUiThread { result.success(null) }; return@execute }
+                val yeni: AudioRecord
+                try {
+                    val tampon = maxOf(2560, AudioRecord.getMinBufferSize(16000,
+                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT))
+                    yeni = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                        16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, tampon)
+                    try {
+                        check(yeni.state == AudioRecord.STATE_INITIALIZED)
+                        yeni.startRecording()
+                        check(yeni.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+                    } catch (e: Exception) { yeni.release(); throw e }
+                } catch (_: Exception) {
+                    runOnUiThread {
+                        if (sesNesli == nesil) sesCalisiyor = false
+                        result.error("mikrofon", "Mikrofon açılamadı. Yeniden basılı tut.", null)
+                    }
+                    return@execute
+                }
+                if (sesNesli != nesil) {
+                    // Açılırken durduruldu: işçi başlatmadan kaydı bırak.
+                    try { yeni.stop() } catch (_: Exception) { }
+                    yeni.release()
+                    runOnUiThread { result.success(null) }
+                    return@execute
+                }
+                val isci = Thread({
+                    try {
+                        var parca = ByteArray(640)
+                        var dolu = 0
+                        while (sesCalisiyor && sesNesli == nesil) {
+                            val n = yeni.read(parca, dolu, 640 - dolu)
+                            if (n <= 0) break
+                            dolu += n
+                            if (dolu == 640) {
+                                val hazir = parca
+                                runOnUiThread {
+                                    if (sesNesli == nesil && sesCalisiyor) sesAkisi?.success(hazir)
+                                }
+                                parca = ByteArray(640)
+                                dolu = 0
+                            }
                         }
-                        parca = ByteArray(640)
-                        dolu = 0
+                    } catch (_: Exception) {
+                        // Report on the platform thread below, never crash the audio worker.
+                    } finally {
+                        yeni.release()
+                        runOnUiThread {
+                            if (sesNesli == nesil && sesCalisiyor) {
+                                sesCalisiyor = false
+                                sesAkisi?.error("mikrofon", "Mikrofon durdu. Yeniden basılı tut.", null)
+                            }
+                        }
                     }
-                }
-            } catch (_: Exception) {
-                // Report on the platform thread below, never crash the audio worker.
-            } finally {
-                yeni.release()
-                runOnUiThread {
-                    if (sesNesli == nesil && sesCalisiyor) {
-                        sesCalisiyor = false
-                        sesAkisi?.error("mikrofon", "Mikrofon durdu. Yeniden basılı tut.", null)
-                    }
-                }
+                }, "AfuDesk-mikrofon").also { it.start() }
+                kayit = yeni
+                sesIsci = isci
+                runOnUiThread { result.success(null) }
             }
-        }, "AfuDesk-mikrofon").also { it.start() }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            if (sesNesli == nesil) sesCalisiyor = false
+            result.error("mikrofon", "Mikrofon açılamadı. Yeniden basılı tut.", null)
+        }
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grants: IntArray) {
@@ -259,7 +304,7 @@ class MainActivity : FlutterActivity() {
                                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 805)
                             }
                         }
-                        "baslat" -> { mikrofonBaslat(); result.success(null) }
+                        "baslat" -> mikrofonBaslat(result)
                         "durdur" -> { mikrofonDurdur(); result.success(null) }
                         else -> result.notImplemented()
                     }
@@ -287,6 +332,7 @@ class MainActivity : FlutterActivity() {
                         val apk = File(call.arguments as String).canonicalFile
                         require(apk.parentFile == File(cacheDir, "updates").canonicalFile && apk.name == "AfuDesk.apk" && apk.exists())
                         pendingApk = apk
+                        bekleyenApkKaydet(apk)
                         if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
                             startActivityForResult(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")), 804)
                         } else installUpdate(apk)
@@ -341,29 +387,33 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "afudesk/pano")
             .setMethodCallHandler { call, result ->
                 if (call.method == "gorselAl") {
+                    // Pano UI thread'de okunur; çözme/sıkıştırma arka planda.
+                    val uri: Uri? = try {
+                        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                            .primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+                    } catch (_: Exception) { null }
+                    if (uri == null) {
+                        result.success(null); return@setMethodCallHandler
+                    }
                     try {
-                        val clip = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                            .primaryClip
-                        if (clip == null || clip.itemCount == 0) {
-                            result.success(null); return@setMethodCallHandler
+                        gorselIsci.execute {
+                            val veri = try {
+                                val bitmap = if (Build.VERSION.SDK_INT >= 28) {
+                                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri))
+                                } else {
+                                    contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                                }
+                                bitmap?.let {
+                                    try {
+                                        val baos = java.io.ByteArrayOutputStream()
+                                        it.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                                        baos.toByteArray()
+                                    } finally { it.recycle() }
+                                }
+                            } catch (_: Exception) { null }
+                            runOnUiThread { result.success(veri) }
                         }
-                        val item = clip.getItemAt(0)
-                        val uri: Uri? = item.uri
-                        if (uri == null) {
-                            result.success(null); return@setMethodCallHandler
-                        }
-                        val bitmap = if (Build.VERSION.SDK_INT >= 28) {
-                            ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri))
-                        } else {
-                            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-                        }
-                        if (bitmap == null) {
-                            result.success(null); return@setMethodCallHandler
-                        }
-                        val baos = java.io.ByteArrayOutputStream()
-                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, baos)
-                        result.success(baos.toByteArray())
-                    } catch (_: Exception) {
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
                         result.success(null)
                     }
                 } else result.notImplemented()
@@ -373,6 +423,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         gorselIsci.shutdown()
         mikrofonDurdur()
+        sesIsleri.shutdown()
         mikrofonIzni?.success(false)
         mikrofonIzni = null
         googleHesap?.close()
@@ -384,13 +435,47 @@ class MainActivity : FlutterActivity() {
         startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         pendingApk = null
+        bekleyenApkKaydet(null)
+    }
+
+    // Kurulum izni ekranındayken Activity yeniden oluşturulabilir; yol + SHA kalıcı saklanır.
+    private fun apkSha256(f: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { girdi ->
+            val tampon = ByteArray(8192)
+            while (true) {
+                val n = girdi.read(tampon)
+                if (n < 0) break
+                md.update(tampon, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun bekleyenApkKaydet(apk: File?) {
+        val duzenle = getSharedPreferences("afudesk_kurulum", MODE_PRIVATE).edit()
+        if (apk == null) duzenle.remove("apkYol").remove("apkSha")
+        else duzenle.putString("apkYol", apk.absolutePath).putString("apkSha", apkSha256(apk))
+        duzenle.apply()
+    }
+
+    private fun bekleyenApkOku(): File? {
+        val kayit = getSharedPreferences("afudesk_kurulum", MODE_PRIVATE)
+        val yol = kayit.getString("apkYol", null) ?: return null
+        val sha = kayit.getString("apkSha", null) ?: return null
+        return try {
+            val apk = File(yol).canonicalFile
+            if (apk.parentFile == File(cacheDir, "updates").canonicalFile && apk.name == "AfuDesk.apk" &&
+                apk.exists() && apkSha256(apk) == sha) apk else null
+        } catch (_: Exception) { null }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 804) {
-            val apk = pendingApk
+            val apk = pendingApk ?: bekleyenApkOku()
             pendingApk = null
+            bekleyenApkKaydet(null)
             if (apk != null && Build.VERSION.SDK_INT >= 26 && packageManager.canRequestPackageInstalls()) {
                 try { installUpdate(apk) } catch (_: Exception) {
                     android.widget.Toast.makeText(this, "Güncelleme kurulamadı. Yeniden dene.", android.widget.Toast.LENGTH_LONG).show()
@@ -451,5 +536,10 @@ class MainActivity : FlutterActivity() {
             return true
         }
         return super.dispatchGenericMotionEvent(event)
+    }
+
+    companion object {
+        // Süreç başına bir kez: Activity yeniden oluşunca bekleyen paylaşımlar silinmesin.
+        private var paylasimKlasoruTemizlendi = false
     }
 }

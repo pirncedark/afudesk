@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:afudesk/guncelleme.dart';
 import 'package:afudesk/bilesenler/guncelle_karti.dart';
@@ -161,6 +162,50 @@ void main() {
     expect(g.paket.path, endsWith('/v1.8.0/AfuDesk-android.apk'));
     expect(g.ozet.toString(), '${g.paket}.sha256');
   });
+  test('releases/latest JSON nested uploader ile Windows paketini ayristirir', () {
+    final json =
+        jsonDecode('''{
+      "tag_name": "v1.10.23", "draft": false, "prerelease": false,
+      "assets": [
+        {"name": "AfuDesk-windows-x64.zip", "size": 20636244,
+         "uploader": {"login": "github-actions[bot]", "id": 41898282},
+         "browser_download_url": "https://github.com/pirncedark/afudesk/releases/download/v1.10.23/AfuDesk-windows-x64.zip"},
+        {"name": "AfuDesk-windows-x64.zip.sha256", "size": 91,
+         "uploader": {"login": "github-actions[bot]", "id": 41898282},
+         "browser_download_url": "https://github.com/pirncedark/afudesk/releases/download/v1.10.23/AfuDesk-windows-x64.zip.sha256"}
+      ]
+    }''')
+            as Map<String, dynamic>;
+    final g = Guncelleme.yayindan(json, '1.10.16+30', 'AfuDesk-windows-x64.zip')!;
+    expect(g.surum, 'v1.10.23');
+    expect(g.boyut, 20636244);
+    expect(g.paket.path, endsWith('/v1.10.23/AfuDesk-windows-x64.zip'));
+    expect(g.ozet.toString(), '${g.paket}.sha256');
+  });
+  test(
+    'windowsKurulum PowerShell soz dizimi gecerlidir',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('afudesk_ps_parse_');
+      try {
+        final ps1 = File('${tmp.path}${Platform.pathSeparator}kur.ps1');
+        await ps1.writeAsString('\ufeff$windowsKurulum');
+        final r = await Process.run(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            r'$t=$null;$e=$null;$null=[System.Management.Automation.Language.Parser]::ParseFile($env:AFUDESK_PS1,[ref]$t,[ref]$e);if($e.Count){$e|Out-String|Write-Error;exit 1}',
+          ],
+          environment: {'AFUDESK_PS1': ps1.path},
+        );
+        expect(r.exitCode, 0, reason: '${r.stdout}\n${r.stderr}');
+      } finally {
+        await tmp.delete(recursive: true);
+      }
+    },
+    skip: !Platform.isWindows,
+  );
   test('Windows kaynak secimi her iki asamada yapilir', () {
     expect(windowsKurulum, contains("Join-Path \$stage 'afudesk.exe'"));
     expect(windowsKurulum, contains("Join-Path \$stage 'AfuDesk'"));
@@ -174,6 +219,35 @@ void main() {
     );
     expect(windowsKurulum, contains('UnauthorizedAccessException'));
     expect(windowsKurulum, contains('exit 3'));
+  });
+  test('Windows kurucu launcher ile ayni guncelleme kilidini kullanir', () {
+    expect(windowsKurulum, contains(r"'Local\AfuDesk.Launcher.Update.'"));
+    expect(windowsKurulum, contains('System.Threading.Mutex'));
+    expect(windowsKurulum, contains('WaitOne(120000)'));
+    expect(windowsKurulum, contains('ReleaseMutex'));
+    // Kilit yedekleme-kurulum-geri yukleme boyunca (try/catch/finally) tutulur.
+    expect(
+      windowsKurulum.indexOf('WaitOne(120000)'),
+      lessThan(windowsKurulum.indexOf('New-Item -ItemType Directory -Path \$backup')),
+    );
+    expect(
+      windowsKurulum.indexOf('ReleaseMutex'),
+      greaterThan(windowsKurulum.indexOf('.afu-restore')),
+    );
+  });
+  test('Windows kurucu geri yuklemede dosya basina dener ve uygulamayi acar', () {
+    expect(windowsKurulum, contains(r'foreach ($b in (Get-ChildItem -LiteralPath $backup'));
+    expect(windowsKurulum, contains(r'$restoreFailed = $true'));
+    expect(windowsKurulum, contains('.afu-restore'));
+    expect(windowsKurulum, contains('--skip-startup-check'));
+  });
+  test('Windows kurucu uygulama acildiktan sonra gecici dizini temizler', () {
+    expect(windowsKurulum, contains(r"Get-Process -Name 'afudesk'"));
+    expect(
+      windowsKurulum,
+      contains(r'Remove-Item -LiteralPath $PSScriptRoot -Recurse -Force'),
+    );
+    expect(windowsKurulum, contains(r'if (-not $restoreFailed)'));
   });
   test('Prepare gizli pencere argumanlarini kullanir', () {
     expect(windowsPrepareArgumanlari('kur.ps1'), [
