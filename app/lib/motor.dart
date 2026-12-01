@@ -277,6 +277,7 @@ class RustMotor implements Motor {
 
   /// Host akışı aboneliğini iptal eder ve olay denetleyicisini kapatır.
   Future<void> dispose() async {
+    final hostCalisiyordu = _arkaPlan;
     _arkaPlan = false;
     final abonelik = _hostAbonelik;
     _hostAbonelik = null;
@@ -284,6 +285,8 @@ class RustMotor implements Motor {
     final kapandi = _hostOlay.close();
     await abonelik?.cancel();
     await kapandi;
+    // Yalnız bu motor host başlattıysa: Rust host + UPnP açık kalmasın.
+    if (hostCalisiyordu) await rust.hostDurdur();
   }
 
   @override
@@ -350,6 +353,8 @@ class RustMotor implements Motor {
     _sonHazir = null;
     _bagli = null;
     _hostNesli++;
+    _kodEkraniAcik = false;
+    rust.hostKodAc(acik: false);
     await rust.hostDurdur();
   }
 
