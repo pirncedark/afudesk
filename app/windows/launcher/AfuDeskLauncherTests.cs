@@ -68,6 +68,7 @@ namespace AfuDeskLauncherTests
 
         public int StartCount { get; private set; }
         public int StopCount { get; private set; }
+        public bool StopFails { get; set; }
         public readonly ManualResetEventSlim SecondStartEvent = new ManualResetEventSlim(false);
 
         public void FailStartAttempts(int count)
@@ -120,7 +121,7 @@ namespace AfuDeskLauncherTests
             }
         }
 
-        public void StopRunningApps(string exePath)
+        public bool StopRunningApps(string exePath)
         {
             List<MockAppHandle> toStop;
             lock (_sync)
@@ -132,6 +133,7 @@ namespace AfuDeskLauncherTests
             {
                 h.SignalExit();
             }
+            return !StopFails;
         }
 
         public void ReleaseAllLocks()
@@ -406,6 +408,7 @@ namespace AfuDeskLauncherTests
                     MockProcessHost host = new MockProcessHost();
                     LauncherOptions opts = new LauncherOptions
                     {
+                        SkipPayloadVersionCheck = true,
                         AppDir = appDir,
                         ApiUrl = srv.BaseUrl + "/releases/latest",
                         AllowedUrlPrefix = srv.BaseUrl + "/download/",
@@ -468,6 +471,7 @@ namespace AfuDeskLauncherTests
                     MockProcessHost host = new MockProcessHost();
                     LauncherOptions opts = new LauncherOptions
                     {
+                        SkipPayloadVersionCheck = true,
                         AppDir = appDir,
                         ApiUrl = srv.BaseUrl + "/releases/latest",
                         AllowedUrlPrefix = srv.BaseUrl + "/download/",
@@ -524,6 +528,7 @@ namespace AfuDeskLauncherTests
                     MockProcessHost host = new MockProcessHost();
                     LauncherOptions opts = new LauncherOptions
                     {
+                        SkipPayloadVersionCheck = true,
                         AppDir = appDir,
                         ApiUrl = srv.BaseUrl + "/releases/latest",
                         AllowedUrlPrefix = srv.BaseUrl + "/download/"
@@ -594,6 +599,143 @@ namespace AfuDeskLauncherTests
             }
         }
 
+        private static void Test_ApplyDirectoryWithRollback_KeepsBackupWhenRestoreFails()
+        {
+            string temp = CreateTempDir();
+            try
+            {
+                string src = Path.Combine(temp, "src");
+                string target = Path.Combine(temp, "target");
+                string backup = Path.Combine(temp, "backup");
+                Directory.CreateDirectory(src);
+                Directory.CreateDirectory(target);
+                File.WriteAllText(Path.Combine(target, "afudesk.exe"), "v1-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(target, "data.bin"), "v1-data", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(src, "afudesk.exe"), "v2-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(src, "data.bin"), "v2-data", Encoding.UTF8);
+
+                bool threw = false;
+                // data.bin geri yuklenirken kilitli kalir: hedefi okuma-izni olmadan acik tut.
+                FileStream locked = null;
+                try
+                {
+                    try
+                    {
+                        UpdateApplier.ApplyDirectoryWithRollback(src, target, backup, (s, d) =>
+                        {
+                            if (d.EndsWith("data.bin", StringComparison.OrdinalIgnoreCase))
+                            {
+                                File.Copy(s, d, true);
+                                locked = new FileStream(d, FileMode.Open, FileAccess.Read, FileShare.None);
+                                throw new IOException("Simulated failure after lock");
+                            }
+                            File.Copy(s, d, true);
+                        });
+                    }
+                    catch (IOException)
+                    {
+                        threw = true;
+                    }
+                    AssertTrue(threw, "Failure must propagate");
+                    string pending = Path.Combine(target, UpdateApplier.PendingRestoreDirName, "data.bin");
+                    AssertTrue(File.Exists(pending), "Failed restore must be kept as pending backup");
+                    AssertEquals("v1-data", File.ReadAllText(pending, Encoding.UTF8), "Pending backup holds old data");
+                    AssertEquals("v1-exe", File.ReadAllText(Path.Combine(target, "afudesk.exe"), Encoding.UTF8), "Other files restored despite one failure");
+                    AssertTrue(UpdateApplier.CompletePendingRestore(target) == 1, "Still locked: one pending left");
+                }
+                finally
+                {
+                    if (locked != null) locked.Dispose();
+                }
+                AssertTrue(UpdateApplier.CompletePendingRestore(target) == 0, "Pending restore completes once unlocked");
+                AssertEquals("v1-data", File.ReadAllText(Path.Combine(target, "data.bin"), Encoding.UTF8), "Data restored on next start");
+                AssertTrue(!Directory.Exists(Path.Combine(target, UpdateApplier.PendingRestoreDirName)), "Pending dir removed");
+            }
+            finally
+            {
+                DeleteDirSafe(temp);
+            }
+        }
+
+        private static void Test_VerifyPayloadVersion_RejectsMismatchAndUnreadable()
+        {
+            string temp = CreateTempDir();
+            try
+            {
+                File.WriteAllText(Path.Combine(temp, "afudesk.exe"), "fake", Encoding.UTF8);
+                UpdateApplier.VerifyPayloadVersion(temp, "v1.10.24", p => "1.10.24");
+                bool mismatch = false;
+                try { UpdateApplier.VerifyPayloadVersion(temp, "v1.10.24", p => "1.10.23"); }
+                catch (InvalidDataException) { mismatch = true; }
+                AssertTrue(mismatch, "Old exe in newer-tagged package must be refused");
+                bool unreadable = false;
+                try { UpdateApplier.VerifyPayloadVersion(temp, "v1.10.24"); }
+                catch (InvalidDataException) { unreadable = true; }
+                AssertTrue(unreadable, "Exe without version info must be refused");
+            }
+            finally
+            {
+                DeleteDirSafe(temp);
+            }
+        }
+
+        private static void Test_StopRunningFails_UpdateIsPostponed()
+        {
+            string appDir = CreateTempDir();
+            try
+            {
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "old-exe-1.10.16", Encoding.UTF8);
+                string sha;
+                byte[] zipBytes = CreatePackageZip(new Dictionary<string, string>
+                {
+                    { "afudesk.exe", "new-exe-1.10.23" }
+                }, out sha);
+
+                LocalHttpServer srv = null;
+                srv = new LocalHttpServer(path =>
+                {
+                    if (path == "/releases/latest")
+                    {
+                        string json = BuildReleaseJson("v1.10.23", srv.BaseUrl, zipBytes.Length, false, false, true);
+                        return new LocalHttpServer.HttpResult(200, "application/json", Encoding.UTF8.GetBytes(json));
+                    }
+                    if (path == "/download/v1.10.23/AfuDesk-windows-x64.zip")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "application/zip", zipBytes);
+                    }
+                    if (path == "/download/v1.10.23/AfuDesk-windows-x64.zip.sha256")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "text/plain", Encoding.UTF8.GetBytes(sha + "  AfuDesk-windows-x64.zip"+(char)10));
+                    }
+                    return new LocalHttpServer.HttpResult(404, "text/plain", new byte[0]);
+                });
+
+                using (srv)
+                {
+                    MockProcessHost host = new MockProcessHost();
+                    host.StopFails = true;
+                    LauncherOptions opts = new LauncherOptions
+                    {
+                        SkipPayloadVersionCheck = true,
+                        AppDir = appDir,
+                        ApiUrl = srv.BaseUrl + "/releases/latest",
+                        AllowedUrlPrefix = srv.BaseUrl + "/download/",
+                        NoWatch = true
+                    };
+                    LauncherService svc = new LauncherService(opts, host);
+                    bool postponed = false;
+                    try { svc.CheckAndUpdateOnce(true); }
+                    catch (InvalidOperationException) { postponed = true; }
+                    AssertTrue(postponed, "Update must be postponed when app cannot be stopped");
+                    AssertEquals("old-exe-1.10.16", File.ReadAllText(Path.Combine(appDir, "afudesk.exe"), Encoding.UTF8), "Exe untouched when stop fails");
+                }
+            }
+            finally
+            {
+                DeleteDirSafe(appDir);
+            }
+        }
+
         private static void Test_PeriodicCheck_WhileAppRunning_DownloadsStopsReplacesAndRestarts()
         {
             string appDir = CreateTempDir();
@@ -634,6 +776,7 @@ namespace AfuDeskLauncherTests
                     MockProcessHost host = new MockProcessHost();
                     LauncherOptions opts = new LauncherOptions
                     {
+                        SkipPayloadVersionCheck = true,
                         AppDir = appDir,
                         ApiUrl = srv.BaseUrl + "/releases/latest",
                         AllowedUrlPrefix = srv.BaseUrl + "/download/",
@@ -683,6 +826,7 @@ namespace AfuDeskLauncherTests
                     MockProcessHost host = new MockProcessHost();
                     LauncherOptions opts = new LauncherOptions
                     {
+                        SkipPayloadVersionCheck = true,
                         AppDir = appDir,
                         ApiUrl = srv.BaseUrl + "/releases/latest",
                         AllowedUrlPrefix = srv.BaseUrl + "/download/",
@@ -747,6 +891,7 @@ namespace AfuDeskLauncherTests
                         MockProcessHost host = new MockProcessHost();
                         LauncherOptions opts = new LauncherOptions
                         {
+                            SkipPayloadVersionCheck = true,
                             AppDir = appDir,
                             ApiUrl = srv.BaseUrl + "/releases/latest",
                             AllowedUrlPrefix = srv.BaseUrl + "/download/"
@@ -898,6 +1043,7 @@ namespace AfuDeskLauncherTests
                     MockProcessHost host = new MockProcessHost();
                     LauncherOptions opts = new LauncherOptions
                     {
+                        SkipPayloadVersionCheck = true,
                         AppDir = appDir,
                         ApiUrl = srv.BaseUrl + "/releases/latest",
                         AllowedUrlPrefix = srv.BaseUrl + "/download/",
@@ -981,6 +1127,7 @@ namespace AfuDeskLauncherTests
                     MockProcessHost host = new MockProcessHost();
                     LauncherOptions opts = new LauncherOptions
                     {
+                        SkipPayloadVersionCheck = true,
                         AppDir = appDir,
                         ApiUrl = srv.BaseUrl + "/releases/latest",
                         AllowedUrlPrefix = srv.BaseUrl + "/download/",
@@ -1037,6 +1184,7 @@ namespace AfuDeskLauncherTests
                     MockProcessHost host = new MockProcessHost();
                     LauncherOptions opts = new LauncherOptions
                     {
+                        SkipPayloadVersionCheck = true,
                         AppDir = appDir,
                         ApiUrl = srv.BaseUrl + "/releases/latest",
                         AllowedUrlPrefix = srv.BaseUrl + "/download/",
@@ -1071,6 +1219,9 @@ namespace AfuDeskLauncherTests
                 new KeyValuePair<string, Action>("Update_RejectsSha256MismatchAndLeavesExistingAppIntact", Test_Update_RejectsSha256MismatchAndLeavesExistingAppIntact),
                 new KeyValuePair<string, Action>("ApplyDirectoryWithRollback_RestoresBackupOnPartialFailure", Test_ApplyDirectoryWithRollback_RestoresBackupOnPartialFailure),
                 new KeyValuePair<string, Action>("ApplyDirectoryWithRollback_RestoresLockedLauncherOnPartialFailure", Test_ApplyDirectoryWithRollback_RestoresLockedLauncherOnPartialFailure),
+                new KeyValuePair<string, Action>("ApplyDirectoryWithRollback_KeepsBackupWhenRestoreFails", Test_ApplyDirectoryWithRollback_KeepsBackupWhenRestoreFails),
+                new KeyValuePair<string, Action>("VerifyPayloadVersion_RejectsMismatchAndUnreadable", Test_VerifyPayloadVersion_RejectsMismatchAndUnreadable),
+                new KeyValuePair<string, Action>("StopRunningFails_UpdateIsPostponed", Test_StopRunningFails_UpdateIsPostponed),
                 new KeyValuePair<string, Action>("PeriodicCheck_WhileAppRunning_DownloadsStopsReplacesAndRestarts", Test_PeriodicCheck_WhileAppRunning_DownloadsStopsReplacesAndRestarts),
                 new KeyValuePair<string, Action>("PeriodicCheck_RollbackAfterStop_RestartsOldApp", Test_PeriodicCheck_RollbackAfterStop_RestartsOldApp),
                 new KeyValuePair<string, Action>("PeriodicCheck_StartAppThrowsOnceAfterUpdate_RecoversWithoutObjectDisposed", Test_PeriodicCheck_StartAppThrowsOnceAfterUpdate_RecoversWithoutObjectDisposed),

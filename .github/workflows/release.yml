@@ -21,22 +21,37 @@ jobs:
     outputs:
       tag_name: ${{ steps.version.outputs.tag_name }}
       version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - name: Sürüm doğrula
         id: version
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          RAW_TAG="${{ inputs.tag }}"
+          RAW_TAG="$INPUT_TAG"
           if [ -z "$RAW_TAG" ]; then
             RAW_TAG="${GITHUB_REF#refs/tags/}"
           fi
           echo "Hedef etiket: $RAW_TAG"
 
-          if [[ ! "$RAW_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+.*$ ]]; then
-            echo "::error::Etiket 'vX.Y.Z' biçiminde olmalıdır: $RAW_TAG"
+          if [[ ! "$RAW_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Etiket 'vX.Y.Z' biçiminde olmalıdır."
             exit 1
           fi
+
+          # Etiketi tek bir commit SHA'sına çöz; derleme ve yükleme aynı commit'ten yapılır.
+          if SHA=$(git rev-parse --verify --quiet "refs/tags/${RAW_TAG}^{commit}"); then
+            :
+          else
+            SHA="$GITHUB_SHA"
+          fi
+          git checkout --detach "$SHA"
+          echo "Hedef commit: $SHA"
 
           TAG_VERSION="${RAW_TAG#v}"
           TAG_BASE="${TAG_VERSION%%+*}"
@@ -54,6 +69,7 @@ jobs:
 
           echo "tag_name=$RAW_TAG" >> "$GITHUB_OUTPUT"
           echo "version=$TAG_BASE" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
   android:
     name: Android APK
@@ -61,6 +77,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -104,7 +122,8 @@ jobs:
         working-directory: app
         run: |
           APKSIGNER=$(ls $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -1)
-          $APKSIGNER verify --print-certs AfuDesk-android.apk | head -5
+          $APKSIGNER verify --print-certs AfuDesk-android.apk > apksigner.txt
+          head -5 apksigner.txt
       - uses: actions/upload-artifact@v4
         with:
           name: release-android
@@ -118,6 +137,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: subosito/flutter-action@v2
         with:
@@ -176,6 +197,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
       - uses: actions/download-artifact@v4
         with:
           name: release-android
@@ -223,6 +246,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.gate.outputs.tag_name }}
+          target_commitish: ${{ needs.gate.outputs.sha }}
           name: AfuDesk ${{ needs.gate.outputs.tag_name }}
           body_path: release_body.md
           files: |

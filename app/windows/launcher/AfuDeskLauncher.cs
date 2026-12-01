@@ -245,6 +245,43 @@ namespace AfuDeskLauncher
             throw new InvalidDataException("Paket eksik: afudesk.exe bulunamadi");
         }
 
+        public static string ReadExeVersion(string exePath)
+        {
+            try
+            {
+                FileVersionInfo info = FileVersionInfo.GetVersionInfo(exePath);
+                string normalized = VersionComparer.Normalize(info.ProductVersion)
+                    ?? VersionComparer.Normalize(info.FileVersion);
+                if (normalized == null &&
+                    (info.FileMajorPart > 0 || info.FileMinorPart > 0 || info.FileBuildPart > 0))
+                {
+                    normalized = string.Format("{0}.{1}.{2}",
+                        info.FileMajorPart, info.FileMinorPart, info.FileBuildPart);
+                }
+                return normalized;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        // Paketteki afudesk.exe surumu etiketle ayni degilse kurulum yapilmaz;
+        // eski exe'li paket sonsuz guncelle-yeniden baslat dongusu uretebilir.
+        public static void VerifyPayloadVersion(string payloadRoot, string expectedVersion, Func<string, string> reader = null)
+        {
+            string exe = Path.Combine(payloadRoot, "afudesk.exe");
+            string actual = (reader ?? ReadExeVersion)(exe);
+            string expected = VersionComparer.Normalize(expectedVersion);
+            if (expected == null || actual == null || !string.Equals(actual, expected, StringComparison.Ordinal))
+            {
+                throw new InvalidDataException(string.Format(
+                    "Paket exe surumu etiketle uyusmuyor: beklenen {0}, paketteki {1}",
+                    expectedVersion,
+                    actual ?? "okunamadi"));
+            }
+        }
+
         public static string ParseSha256(string content)
         {
             if (string.IsNullOrWhiteSpace(content))
@@ -344,6 +381,7 @@ namespace AfuDeskLauncher
                 }
                 if (Directory.Exists(backupDir))
                 {
+                    List<string> restoreFailed = new List<string>();
                     foreach (string backupFile in Directory.GetFiles(backupDir, "*", SearchOption.AllDirectories))
                     {
                         string rel = GetRelativePath(backupDir, backupFile);
@@ -358,11 +396,74 @@ namespace AfuDeskLauncher
                             Directory.CreateDirectory(Path.GetDirectoryName(dstFile));
                             CopyWithRetry(backupFile, dstFile, (s, d) => File.Copy(s, d, true));
                         }
-                        catch { }
+                        catch
+                        {
+                            restoreFailed.Add(rel);
+                        }
                     }
+                    SavePendingRestore(targetDir, backupDir, restoreFailed);
                 }
                 throw;
             }
+        }
+
+        public const string PendingRestoreDirName = ".afu-restore";
+
+        // Geri yukleme sirasinda kopyalanamayan dosyalarin yedegini kalici saklar;
+        // temp yedek silinse de sonraki acilista CompletePendingRestore tamamlar.
+        private static void SavePendingRestore(string targetDir, string backupDir, List<string> failedRels)
+        {
+            foreach (string rel in failedRels)
+            {
+                try
+                {
+                    string pending = Path.Combine(targetDir, PendingRestoreDirName, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(pending));
+                    File.Copy(Path.Combine(backupDir, rel), pending, true);
+                }
+                catch { }
+            }
+        }
+
+        // Bekleyen yedekleri hedefe geri yazar; basarili olani siler, kilitli kalani sonraki acilisa birakir.
+        public static int CompletePendingRestore(string targetDir)
+        {
+            string pendingRoot = Path.Combine(targetDir, PendingRestoreDirName);
+            if (!Directory.Exists(pendingRoot))
+            {
+                return 0;
+            }
+            int remaining = 0;
+            string[] files;
+            try
+            {
+                files = Directory.GetFiles(pendingRoot, "*", SearchOption.AllDirectories);
+            }
+            catch
+            {
+                return 1;
+            }
+            foreach (string pendingFile in files)
+            {
+                string rel = GetRelativePath(pendingRoot, pendingFile);
+                string dst = Path.Combine(targetDir, rel);
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                    File.Copy(pendingFile, dst, true);
+                    File.Delete(pendingFile);
+                }
+                catch
+                {
+                    remaining++;
+                }
+            }
+            if (remaining == 0)
+            {
+                try { Directory.Delete(pendingRoot, true); }
+                catch { }
+            }
+            return remaining;
         }
 
         private static void CopyWithRetry(string src, string dst, Action<string, string> copyAction)
@@ -434,7 +535,7 @@ namespace AfuDeskLauncher
     {
         IAppProcessHandle StartApp(string exePath, string workingDir, string arguments);
         IAppProcessHandle FindRunningApp(string exePath);
-        void StopRunningApps(string exePath);
+        bool StopRunningApps(string exePath);
     }
 
     internal sealed class RealProcessHandle : IAppProcessHandle
@@ -504,9 +605,10 @@ namespace AfuDeskLauncher
             return new RealProcessHandle(chosen);
         }
 
-        public void StopRunningApps(string exePath)
+        public bool StopRunningApps(string exePath)
         {
             List<Process> matching = FindMatchingProcesses(exePath);
+            bool allStopped = true;
             foreach (Process proc in matching)
             {
                 try
@@ -518,16 +620,26 @@ namespace AfuDeskLauncher
                         if (!proc.WaitForExit(2000))
                         {
                             proc.Kill();
-                            proc.WaitForExit(5000);
+                            if (!proc.WaitForExit(5000))
+                            {
+                                allStopped = false;
+                            }
                         }
                     }
                 }
-                catch { }
+                catch
+                {
+                    bool exited = false;
+                    try { exited = proc.HasExited; }
+                    catch { }
+                    if (!exited) allStopped = false;
+                }
                 finally
                 {
                     proc.Dispose();
                 }
             }
+            return allStopped;
         }
 
         private static List<Process> FindMatchingProcesses(string exePath)
@@ -637,6 +749,7 @@ namespace AfuDeskLauncher
         public bool NoWatch { get; set; }
         public bool SkipStartupCheck { get; set; }
         public Action<string, string> FileCopier { get; set; }
+        public bool SkipPayloadVersionCheck { get; set; }
 
         public LauncherOptions()
         {
@@ -709,23 +822,11 @@ namespace AfuDeskLauncher
                 return "0.0.0";
             }
 
-            try
+            string exeVersion = UpdateApplier.ReadExeVersion(exePath);
+            if (exeVersion != null)
             {
-                FileVersionInfo info = FileVersionInfo.GetVersionInfo(exePath);
-                string normalized = VersionComparer.Normalize(info.ProductVersion)
-                    ?? VersionComparer.Normalize(info.FileVersion);
-                if (normalized == null &&
-                    (info.FileMajorPart > 0 || info.FileMinorPart > 0 || info.FileBuildPart > 0))
-                {
-                    normalized = string.Format("{0}.{1}.{2}",
-                        info.FileMajorPart, info.FileMinorPart, info.FileBuildPart);
-                }
-                if (normalized != null)
-                {
-                    return normalized;
-                }
+                return exeVersion;
             }
-            catch { }
 
             if (File.Exists(versionFilePath))
             {
@@ -862,10 +963,14 @@ namespace AfuDeskLauncher
 
                 ZipFile.ExtractToDirectory(zipPath, stageDir);
                 string payloadRoot = UpdateApplier.ResolvePayloadRoot(stageDir);
-
-                if (stopRunningBeforeApply)
+                if (!_options.SkipPayloadVersionCheck)
                 {
-                    _processHost.StopRunningApps(ExePath);
+                    UpdateApplier.VerifyPayloadVersion(payloadRoot, release.Version);
+                }
+
+                if (stopRunningBeforeApply && !_processHost.StopRunningApps(ExePath))
+                {
+                    throw new InvalidOperationException("Uygulama kapanmadi; guncelleme ertelendi");
                 }
 
                 UpdateApplier.ApplyDirectoryWithRollback(payloadRoot, _options.AppDir, backupDir, _options.FileCopier);
@@ -886,9 +991,44 @@ namespace AfuDeskLauncher
             }
         }
 
+        private void CompletePendingRestoreLocked()
+        {
+            try
+            {
+                using (Mutex updateMutex = new Mutex(false, BuildMutexName("Update", _options.AppDir)))
+                {
+                    bool acquired = false;
+                    try
+                    {
+                        try { acquired = updateMutex.WaitOne(TimeSpan.FromSeconds(30)); }
+                        catch (AbandonedMutexException) { acquired = true; }
+                        if (!acquired) return;
+                        int left = UpdateApplier.CompletePendingRestore(_options.AppDir);
+                        if (left > 0)
+                        {
+                            LogLine("[RESTORE] " + left + " dosya hala kilitli; sonraki acilista tekrar denenecek");
+                        }
+                    }
+                    finally
+                    {
+                        if (acquired)
+                        {
+                            try { updateMutex.ReleaseMutex(); }
+                            catch { }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogLine("[RESTORE ERROR] " + ex);
+            }
+        }
+
         public void RunWithPeriodicChecks(CancellationToken? cancel = null)
         {
             UpdateApplier.CleanupOldLaunchers(_options.AppDir);
+            CompletePendingRestoreLocked();
 
             bool startupUpdated = false;
             if (!_options.SkipStartupCheck)
