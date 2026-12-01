@@ -125,11 +125,6 @@ class GoogleHesap(private val activity: FlutterActivity) {
                         fail(result, e, "G2")
                     }
                 }
-                "depoOku" -> result.success(depo.oku())
-                "depoYaz" -> {
-                    depo.yaz(requireNotNull(call.argument<ByteArray>("veri")))
-                    result.success(null)
-                }
                 "cikis" -> {
                     cancelActive("G1")
                     depo.sil()

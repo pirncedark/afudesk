@@ -15,3 +15,4 @@
 2026-12-01 · AfuDesk Sunshine sayfasına servis durmuşken 'Sunshine'ı başlat' düğmesi (UAC runas sc start) · commit feature/game-mode (push yok)
 2026-12-01 · AfuDesk 1.10.25 tarama bulguları (1-10) düzeltildi · feature/game-mode commit, push yok
 2026-12-01 · AfuDesk oyun/sunshine tarama-2 bulguları düzeltildi (rust 1-8, ui 5/6/8/10) · feature/game-mode commit, push yok
+2026-12-01 · AfuDesk Android Google girisi bulgulari 1,2,3,4,7,9 duzeltildi · fix/google-android commit, push yok
