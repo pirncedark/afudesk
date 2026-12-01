@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="obsidianBg" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#17171C"/>
+      <stop offset="55%" stop-color="#0C0C0F"/>
+      <stop offset="100%" stop-color="#070709"/>
+    </linearGradient>
+    <radialGradient id="amberAura" cx="50%" cy="38%" r="54%">
+      <stop offset="0%" stop-color="#FFC800" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#FFC800" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FFC800" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glassBackFill" x1="88" y1="108" x2="360" y2="348" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="45%" stop-color="#FFC800" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#141418" stop-opacity="0.55"/>
+    </linearGradient>
+    <linearGradient id="glassFrontFill" x1="168" y1="168" x2="424" y2="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE066" stop-opacity="0.26"/>
+      <stop offset="42%" stop-color="#FFC800" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#101014" stop-opacity="0.68"/>
+    </linearGradient>
+    <linearGradient id="goldStroke" x1="96" y1="100" x2="420" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF0A6" stop-opacity="0.95"/>
+      <stop offset="48%" stop-color="#FFC800" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#FFB300" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="goldAccent" x1="210" y1="205" x2="372" y2="365" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE47A"/>
+      <stop offset="100%" stop-color="#FFC800"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Obsidyen cam taban -->
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#obsidianBg)"/>
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#amberAura)"/>
+  <rect x="22" y="22" width="468" height="468" rx="110" stroke="url(#goldStroke)" stroke-width="4" stroke-opacity="0.55"/>
+  <!-- Ust ic isik yayi -->
+  <path d="M128 32 H384 C432 32 472 64 478 106 C452 72 418 54 368 54 H144 C94 54 60 72 34 106 C40 64 80 32 128 32 Z" fill="#FFF3B8" fill-opacity="0.22"/>
+
+  <!-- Katman 1: Arka uzak ekran cam cercevesi -->
+  <rect x="88" y="108" width="272" height="212" rx="34" fill="url(#glassBackFill)" stroke="#FFC800" stroke-opacity="0.52" stroke-width="5"/>
+  <path d="M118 118 H330" stroke="#FFF2B2" stroke-opacity="0.55" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="122" cy="144" r="6" fill="#FFC800" fill-opacity="0.72"/>
+  <circle cx="144" cy="144" r="6" fill="#FFE066" fill-opacity="0.48"/>
+
+  <!-- Katman 2: Onde yuzen ikinci sivi cam penceresi -->
+  <rect x="152" y="178" width="272" height="220" rx="36" fill="#0B0B0E" fill-opacity="0.56"/>
+  <rect x="152" y="178" width="272" height="220" rx="36" fill="url(#glassFrontFill)" stroke="url(#goldStroke)" stroke-width="6"/>
+  <path d="M186 190 H390" stroke="#FFF6CC" stroke-opacity="0.78" stroke-width="4.5" stroke-linecap="round"/>
+
+  <!-- Merkez baglanti ve kontrol simgesi (A + baglanti ok/isigi) -->
+  <path d="M236 334 L288 232 L340 334" stroke="url(#goldAccent)" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M254 304 H322" stroke="#FFE98A" stroke-width="18" stroke-linecap="round"/>
+  <circle cx="288" cy="232" r="14" fill="#FFF5C0"/>
+</svg>

@@ -101,14 +101,25 @@ class _HesapSayfasiDurum extends State<HesapSayfasi> {
   @override
   Widget build(BuildContext context) {
     final hesap = servis.hesap;
+    final cam = GloryCamTemasi.of(context);
     return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          hesap == null
-              ? 'AfuDesk'
-              : _ayarlar
-              ? 'Ayarlar'
-              : 'Bilgisayarlarım',
+      appBar: GloryCamAppBar(
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const AfuLogo(boyut: 26),
+            const SizedBox(width: 10),
+            Flexible(
+              child: Text(
+                hesap == null
+                    ? 'AfuDesk'
+                    : _ayarlar
+                    ? 'Ayarlar'
+                    : 'Bilgisayarlarım',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
         ),
         actions: [
           if (hesap != null)
@@ -124,120 +135,204 @@ class _HesapSayfasiDurum extends State<HesapSayfasi> {
           const GuncelleKarti(ayarDugmesi: true),
         ],
       ),
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: ListView(
-              padding: const EdgeInsets.all(24),
-              children: [
-                if (servis is GercekHesapServisi && (servis as GercekHesapServisi).durum != null)
-                  Semantics(liveRegion: true,
-                    child: Text((servis as GercekHesapServisi).durum!)),
-                if (_hata != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    child: Semantics(
-                      liveRegion: true,
+      body: GloryZemin(
+        child: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: ListView(
+                padding: const EdgeInsets.all(24),
+                children: [
+                  if (servis is GercekHesapServisi &&
+                      (servis as GercekHesapServisi).durum != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          (servis as GercekHesapServisi).durum!,
+                          style: TextStyle(color: cam.ikincilMetin),
+                        ),
+                      ),
+                    ),
+                  if (_hata != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          _hata!,
+                          style: const TextStyle(color: Renk.tehlike),
+                        ),
+                      ),
+                    ),
+                  if (_ayrinti != null)
+                    CamKatman.arka(
+                      margin: const EdgeInsets.only(bottom: 16),
+                      child: ExpansionTile(
+                        expansionAnimationStyle: gloryAnimasyonStili(context),
+                        title: const Text('Ayrıntı'),
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: SelectableText(_ayrinti!),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (hesap == null) ...[
+                    CamKatman.arka(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Center(
+                            child: AfuLogo(
+                              key: Key('hesap_logo'),
+                              boyut: 76,
+                            ),
+                          ),
+                          const SizedBox(height: 18),
+                          const Text(
+                            'Kendi bilgisayarlarına her yerden ulaş.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          FilledButton(
+                            onPressed: _mesgul
+                                ? null
+                                : () => _yap(servis.girisYap),
+                            child: const Text('Google ile giriş yap'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ] else if (_ayarlar) ...[
+                    CamKatman.arka(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(18),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            hesap.ad,
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            hesap.eposta,
+                            style: TextStyle(color: cam.ikincilMetin),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
                       child: Text(
-                        _hata!,
-                        style: const TextStyle(color: Renk.tehlike),
+                        'Bu hesaptaki cihazlar',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: cam.ikincilMetin,
+                        ),
                       ),
                     ),
-                  ),
-                if (_ayrinti != null)
-                  ExpansionTile(
-                    title: const Text('Ayrıntı'),
-                    children: [SelectableText(_ayrinti!)],
-                  ),
-                if (hesap == null) ...[
-                  const Icon(
-                    Icons.devices_rounded,
-                    size: 64,
-                    color: Renk.vurgu,
-                  ),
-                  const SizedBox(height: 24),
-                  const Text(
-                    'Kendi bilgisayarlarına her yerden ulaş.',
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 24),
-                  FilledButton(
-                    onPressed: _mesgul ? null : () => _yap(servis.girisYap),
-                    child: const Text('Google ile giriş yap'),
-                  ),
-                ] else if (_ayarlar) ...[
-                  Text(hesap.ad, style: Theme.of(context).textTheme.titleLarge),
-                  Text(hesap.eposta),
-                  const Text('Bu hesaptaki cihazlar'),
-                  for (final cihaz in _cihazlar)
-                    ListTile(
-                      title: Text(cihaz.ad),
-                      trailing: TextButton(
-                        onPressed: _mesgul
+                    for (final cihaz in _cihazlar)
+                      CamKatman.arka(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        child: ListTile(
+                          title: Text(cihaz.ad),
+                          trailing: TextButton(
+                            onPressed: _mesgul
+                                ? null
+                                : () => _yap(() => servis.cihazCikar(cihaz.id)),
+                            child: const Text('Çıkar'),
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: _mesgul ? null : () => _yap(servis.cikisYap),
+                        child: const Text('Hesaptan çık'),
+                      ),
+                    ),
+                  ] else ...[
+                    CamKatman.arka(
+                      child: SwitchListTile(
+                        title: const Text('Uzaktan erişime izin ver'),
+                        subtitle: const Text('Bu cihaz'),
+                        value: servis.uzaktanErisim,
+                        onChanged: _mesgul
                             ? null
-                            : () => _yap(() => servis.cihazCikar(cihaz.id)),
-                        child: const Text('Çıkar'),
+                            : (acik) => _yap(() => _erisim(acik)),
                       ),
                     ),
-                  TextButton(
-                    onPressed: _mesgul ? null : () => _yap(servis.cikisYap),
-                    child: const Text('Hesaptan çık'),
-                  ),
-                ] else ...[
-                  Card(
-                    child: SwitchListTile(
-                      title: const Text('Uzaktan erişime izin ver'),
-                      subtitle: const Text('Bu cihaz'),
-                      value: servis.uzaktanErisim,
-                      onChanged: _mesgul
-                          ? null
-                          : (acik) => _yap(() => _erisim(acik)),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  if (_cihazlar.isEmpty)
-                    const Text(
-                      'Diğer bilgisayarında da aynı Google hesabıyla giriş yap.',
-                    ),
-                  for (final cihaz in _cihazlar)
-                    Card(
-                      child: ListTile(
-                        leading: Icon(
-                          Icons.circle,
-                          size: 12,
-                          color: cihaz.cevrimici ? Renk.basari : Renk.soluk,
+                    const SizedBox(height: 16),
+                    if (_cihazlar.isEmpty)
+                      CamKatman.arka(
+                        padding: const EdgeInsets.all(18),
+                        child: Text(
+                          'Diğer bilgisayarında da aynı Google hesabıyla giriş yap.',
+                          style: TextStyle(color: cam.ikincilMetin),
                         ),
-                        title: Text(cihaz.ad),
-                        subtitle: Text(
-                          cihaz.cevrimici ? 'Çevrimiçi' : 'Çevrimdışı',
-                        ),
-                        enabled: cihaz.cevrimici && !_mesgul,
-                        trailing: TextButton(
-                          onPressed: cihaz.cevrimici && !_mesgul
-                              ? () => _yap(
-                                  () => _baglan(cihaz, terminalleBasla: true),
-                                )
+                      ),
+                    for (final cihaz in _cihazlar)
+                      CamKatman.arka(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        child: ListTile(
+                          leading: CamKatman.yuzen(
+                            daire: true,
+                            padding: const EdgeInsets.all(6),
+                            child: Icon(
+                              Icons.circle,
+                              size: 10,
+                              color: cihaz.cevrimici
+                                  ? Renk.basari
+                                  : cam.ikincilMetin,
+                            ),
+                          ),
+                          title: Text(cihaz.ad),
+                          subtitle: Text(
+                            cihaz.cevrimici ? 'Çevrimiçi' : 'Çevrimdışı',
+                          ),
+                          enabled: cihaz.cevrimici && !_mesgul,
+                          trailing: TextButton(
+                            onPressed: cihaz.cevrimici && !_mesgul
+                                ? () => _yap(
+                                    () => _baglan(cihaz, terminalleBasla: true),
+                                  )
+                                : null,
+                            child: const Text('Terminal'),
+                          ),
+                          onTap: cihaz.cevrimici && !_mesgul
+                              ? () => _yap(() => _baglan(cihaz))
                               : null,
-                          child: const Text('Terminal'),
                         ),
-                        onTap: cihaz.cevrimici && !_mesgul
-                            ? () => _yap(() => _baglan(cihaz))
-                            : null,
+                      ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: _mesgul ? null : () => _yap(_yenile),
+                        child: const Text('Yenile'),
                       ),
                     ),
-                  TextButton(
-                    onPressed: _mesgul ? null : () => _yap(_yenile),
-                    child: const Text('Yenile'),
+                  ],
+                  if (_mesgul) const LinearProgressIndicator(),
+                  const SizedBox(height: 16),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton(
+                      onPressed: _mesgul ? null : widget.kodlaBaglan,
+                      child: const Text('Kodla bağlantı'),
+                    ),
                   ),
                 ],
-                if (_mesgul) const LinearProgressIndicator(),
-                const SizedBox(height: 24),
-                TextButton(
-                  onPressed: _mesgul ? null : widget.kodlaBaglan,
-                  child: const Text('Kodla bağlantı'),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -265,14 +360,15 @@ class HesapBaglantiSeridi extends StatelessWidget {
     builder: (context, snapshot) => Column(
       children: [
         if ((snapshot.data ?? []).isNotEmpty)
-          Material(
-            color: Renk.yuzey2,
+          CamKatman.yuzen(
+            kenarCubugu: true,
+            altKenar: true,
             child: SafeArea(
               bottom: false,
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
-                  vertical: 6,
+                  vertical: 4,
                 ),
                 child: Row(
                   children: [

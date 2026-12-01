@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../motor.dart';
 import '../tema.dart';
@@ -42,6 +44,8 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
   DateTime _bitis = DateTime.now();
   Timer? _sayac;
   List<KayitliCihaz> _guvenilen = const [];
+  bool _otomatikPort = true;
+  final _ozelParola = TextEditingController();
 
   @override
   void initState() {
@@ -56,14 +60,21 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
     });
   }
 
-  void _baslat() {
+  void _baslat({bool sessiz = false, bool yeniKod = false}) {
     _abonelik?.cancel();
     setState(() {
-      _asama = _Asama.hazirlaniyor;
+      if (!sessiz || _kod.isEmpty) {
+        _asama = _Asama.hazirlaniyor;
+      }
       _hata = '';
     });
     _abonelik = widget.motor
-        .hostBaslat(ad: widget.motor.cihazAdi())
+        .hostBaslat(
+          ad: widget.motor.cihazAdi(),
+          parola: _ozelParola.text.trim(),
+          upnp: _otomatikPort,
+          yeniKod: yeniKod,
+        )
         .listen(
           _olay,
           onError: (Object e) {
@@ -74,6 +85,43 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
             });
           },
         );
+  }
+
+  Future<void> _kolSurucusuKur() async {
+    try {
+      final acildi = await launchUrl(
+        Uri.parse('https://github.com/nefarius/ViGEmBus/releases/latest'),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!acildi && mounted) {
+        _mesaj('Sürücü sayfası açılamadı. Yeniden dokun.');
+      }
+    } catch (_) {
+      if (mounted) _mesaj('Sürücü sayfası açılamadı. Yeniden dokun.');
+    }
+  }
+
+  Future<void> _dosyaAc(String yol) async {
+    try {
+      final acildi = await launchUrl(Uri.file(yol));
+      if (!acildi && mounted) {
+        _mesaj('Dosya açılamadı. İndirilenler klasörüne bak.');
+      }
+    } catch (_) {
+      if (mounted) _mesaj('Dosya açılamadı. İndirilenler klasörüne bak.');
+    }
+  }
+
+  Future<void> _klasorAc(String dosyaYolu) async {
+    try {
+      final klasor = File(dosyaYolu).parent;
+      final acildi = await launchUrl(Uri.directory(klasor.path));
+      if (!acildi && mounted) {
+        _mesaj('Klasör açılamadı. İndirilenler klasörüne bak.');
+      }
+    } catch (_) {
+      if (mounted) _mesaj('Klasör açılamadı. İndirilenler klasörüne bak.');
+    }
   }
 
   void _olay(HostOlay o) {
@@ -113,7 +161,9 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
           _hata = o.metin;
         });
       case 'uyari':
-        _kolSurucusuYok = true;
+        if (o.metin.contains('ViGEmBus') || o.metin.contains('Oyun kolu sürücüsü')) {
+          setState(() => _kolSurucusuYok = true);
+        }
         _mesaj(o.metin);
       case 'yeniden':
         // Oturum sürüyor sayılır; izleyici dönünce 'baglandi' yeniden gelir.
@@ -139,6 +189,7 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
   @override
   void dispose() {
     BaglantiVerSayfasi._acikSayisi--;
+    _ozelParola.dispose();
     _sayac?.cancel();
     _abonelik?.cancel();
     // Ekrandan çıkınca bağlantı da biter (arka planda gizli oturum kalmasın).
@@ -205,27 +256,41 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
 
   Widget _guvenilenler() {
     if (_guvenilen.isEmpty) return const SizedBox.shrink();
+    final cam = GloryCamTemasi.of(context);
     return Column(
       key: const Key('guvenilen_liste'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SizedBox(height: 22),
-        const Text(
-          'Güvenilen cihazlar',
-          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Güvenilen cihazlar',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+              ),
+            ),
+            IconButton(
+              key: const Key('guvenilen_yenile'),
+              tooltip: 'Yenile',
+              onPressed: _tazele,
+              icon: const Icon(Icons.refresh_rounded),
+            ),
+          ],
         ),
-        const SizedBox(height: 4),
-        const Text(
+        const SizedBox(height: 2),
+        Text(
           'Bu cihazlar kod olmadan bağlanabilir. Her seferinde yine senden onay istenir.',
-          style: TextStyle(color: Renk.soluk, fontSize: 13),
+          style: TextStyle(color: cam.ikincilMetin, fontSize: 13),
         ),
         const SizedBox(height: 8),
         for (final (i, c) in _guvenilen.indexed)
-          Card(
+          CamKatman.arka(
+            margin: const EdgeInsets.only(bottom: 10),
             child: ListTile(
-              leading: const Icon(
+              leading: Icon(
                 Icons.verified_user_outlined,
-                color: Renk.vurgu,
+                color: cam.vurguMetin,
               ),
               title: Wrap(
                 spacing: 8,
@@ -233,17 +298,27 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
                 children: [
                   Text(c.ad),
                   if (_acik.contains(c.kimlik))
-                    Row(
+                    CamKatman.yuzen(
                       key: Key('guvenilen_acik_$i'),
-                      mainAxisSize: MainAxisSize.min,
-                      children: const [
-                        Icon(Icons.circle, color: Colors.green, size: 8),
-                        SizedBox(width: 4),
-                        Text(
-                          'Açık',
-                          style: TextStyle(color: Colors.green, fontSize: 12),
-                        ),
-                      ],
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: const [
+                          Icon(Icons.circle, color: Renk.basari, size: 8),
+                          SizedBox(width: 4),
+                          Text(
+                            'Açık',
+                            style: TextStyle(
+                              color: Renk.basari,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                 ],
               ),
@@ -274,13 +349,15 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Bağlantı ver')),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
-          child: ListView(
-            padding: const EdgeInsets.all(24),
-            children: [_icerik()],
+      appBar: const GloryCamAppBar(title: Text('Bağlantı ver')),
+      body: GloryZemin(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: ListView(
+              padding: const EdgeInsets.all(24),
+              children: [_icerik()],
+            ),
           ),
         ),
       ),
@@ -288,138 +365,171 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
   }
 
   Widget _icerik() {
+    final cam = GloryCamTemasi.of(context);
     switch (_asama) {
       case _Asama.hazirlaniyor:
-        return const Padding(
-          padding: EdgeInsets.only(top: 60),
+        return Padding(
+          padding: const EdgeInsets.only(top: 60),
+          child: CamKatman.arka(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              children: [
+                const CircularProgressIndicator(),
+                const SizedBox(height: 16),
+                Text(
+                  'Bağlantı hazırlanıyor…',
+                  style: TextStyle(color: cam.ikincilMetin),
+                ),
+              ],
+            ),
+          ),
+        );
+      case _Asama.hata:
+        return CamKatman.arka(
+          padding: const EdgeInsets.all(24),
           child: Column(
             children: [
-              CircularProgressIndicator(),
-              SizedBox(height: 16),
+              const Icon(Icons.error_outline, color: Renk.tehlike, size: 40),
+              const SizedBox(height: 12),
               Text(
-                'Bağlantı hazırlanıyor…',
-                style: TextStyle(color: Renk.soluk),
+                _hata,
+                key: const Key('ver_hata'),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: _baslat,
+                child: const Text('Tekrar dene'),
               ),
             ],
           ),
         );
-      case _Asama.hata:
-        return Column(
-          children: [
-            const Icon(Icons.error_outline, color: Renk.tehlike, size: 40),
-            const SizedBox(height: 12),
-            Text(
-              _hata,
-              key: const Key('ver_hata'),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 16),
-            FilledButton(onPressed: _baslat, child: const Text('Tekrar dene')),
-          ],
-        );
       case _Asama.bagli:
-        return Card(
-          child: Padding(
-            padding: const EdgeInsets.all(22),
-            child: Column(
-              children: [
-                const Icon(
-                  Icons.visibility_rounded,
-                  color: Renk.basari,
-                  size: 40,
+        return CamKatman.arka(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            children: [
+              const Icon(
+                Icons.visibility_rounded,
+                color: Renk.basari,
+                size: 40,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '$_bagliAd ekranını görüyor',
+                key: const Key('ver_bagli'),
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  '$_bagliAd ekranını görüyor',
-                  key: const Key('ver_bagli'),
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _bagliKontrol
+                    ? 'Fare ve klavyeyi kullanabiliyor.'
+                    : 'Yalnız izliyor; kontrol edemez.',
+                style: TextStyle(color: cam.ikincilMetin),
+              ),
+              if (_bagliPano)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    'Pano paylaşılıyor.',
+                    key: const Key('ver_pano'),
+                    style: TextStyle(color: cam.ikincilMetin),
                   ),
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  _bagliKontrol
-                      ? 'Fare ve klavyeyi kullanabiliyor.'
-                      : 'Yalnız izliyor; kontrol edemez.',
-                  style: const TextStyle(color: Renk.soluk),
-                ),
-                if (_bagliPano)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 4),
-                    child: Text(
-                      'Pano paylaşılıyor.',
-                      key: Key('ver_pano'),
-                      style: TextStyle(color: Renk.soluk),
-                    ),
-                  ),
-                const SizedBox(height: 4),
-                Text(
-                  _bagliDosya
-                      ? 'Sana dosya gönderebilir (İndirilenler\\AfuDesk).'
-                      : 'Dosya gönderemez.',
-                  key: const Key('ver_dosya_izni'),
-                  style: const TextStyle(color: Renk.soluk),
-                ),
-                if (_alinanlar.isNotEmpty) ...[
-                  const SizedBox(height: 14),
-                  Container(
-                    key: const Key('ver_alinanlar'),
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: Renk.yuzey2,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Alınan dosyalar',
-                          style: TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        for (final (ad, yol) in _alinanlar)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Row(
-                              children: [
-                                const Icon(
-                                  Icons.download_done_rounded,
-                                  size: 18,
-                                  color: Renk.basari,
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Tooltip(
-                                    message: yol,
-                                    child: Text(
-                                      ad,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                ),
-                              ],
+              const SizedBox(height: 4),
+              Text(
+                _bagliDosya
+                    ? 'Sana dosya gönderebilir (İndirilenler\\AfuDesk).'
+                    : 'Dosya gönderemez.',
+                key: const Key('ver_dosya_izni'),
+                style: TextStyle(color: cam.ikincilMetin),
+              ),
+              if (_alinanlar.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                CamKatman.yuzen(
+                  key: const Key('ver_alinanlar'),
+                  yaricap: 14,
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Alınan dosyalar',
+                              style: TextStyle(fontWeight: FontWeight.w700),
                             ),
                           ),
-                      ],
-                    ),
+                          TextButton.icon(
+                            key: const Key('ver_klasor_ac'),
+                            onPressed: () => _klasorAc(_alinanlar.first.$2),
+                            icon: const Icon(Icons.folder_open, size: 18),
+                            label: const Text('Klasörü aç'),
+                          ),
+                        ],
+                      ),
+                      for (final (i, (ad, yol)) in _alinanlar.indexed)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.download_done_rounded,
+                                size: 18,
+                                color: Renk.basari,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Tooltip(
+                                  message: yol,
+                                  child: Text(
+                                    ad,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                key: Key('ver_alinan_ac_$i'),
+                                onPressed: () => _dosyaAc(yol),
+                                child: const Text('Aç'),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
                   ),
-                ],
-                Text(
-                  'Oyun kolu: ${_kolSurucusuYok ? 'sürücü yok' : (_bagliOyunKolu ? 'açık' : 'kapalı')}',
-                  key: const Key('ver_oyun_kolu'),
-                ),
-
-                const SizedBox(height: 18),
-                FilledButton.icon(
-                  key: const Key('ver_kes'),
-                  style: FilledButton.styleFrom(backgroundColor: Renk.tehlike),
-                  onPressed: () => widget.motor.hostKes(),
-                  icon: const Icon(Icons.link_off),
-                  label: const Text('Bağlantıyı kes'),
                 ),
               ],
-            ),
+              const SizedBox(height: 6),
+              Text(
+                'Oyun kolu: ${_kolSurucusuYok ? 'sürücü yok' : (_bagliOyunKolu ? 'açık' : 'kapalı')}',
+                key: const Key('ver_oyun_kolu'),
+              ),
+              if (_kolSurucusuYok) ...[
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  key: const Key('ver_kol_surucu_kur'),
+                  onPressed: _kolSurucusuKur,
+                  icon: const Icon(Icons.download_rounded),
+                  label: const Text('Gamepad sürücüsünü kur'),
+                ),
+              ],
+              const SizedBox(height: 18),
+              FilledButton.icon(
+                key: const Key('ver_kes'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: Renk.tehlike,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () => widget.motor.hostKes(),
+                icon: const Icon(Icons.link_off),
+                label: const Text('Bağlantıyı kes'),
+              ),
+            ],
           ),
         );
       case _Asama.bekliyor:
@@ -432,134 +542,213 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
+            Text(
               'Bu iki bilgiyi bağlanacak kişiye gönder:',
-              style: TextStyle(color: Renk.soluk),
+              style: TextStyle(color: cam.ikincilMetin),
             ),
             const SizedBox(height: 14),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text(
-                      '1. Bağlantı kodu',
-                      style: TextStyle(fontWeight: FontWeight.w700),
+            CamKatman.arka(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    '1. Bağlantı kodu',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: cam.girdiZemin,
+                      borderRadius: BorderRadius.circular(10),
                     ),
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Renk.yuzey2,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: SelectableText(
-                        _kod,
-                        key: const Key('ver_kod'),
-                        maxLines: 4,
-                        style: const TextStyle(
-                          fontFamily: 'Consolas',
-                          fontSize: 12,
-                          color: Renk.soluk,
-                        ),
+                    child: SelectableText(
+                      _kod,
+                      key: const Key('ver_kod'),
+                      maxLines: 4,
+                      style: TextStyle(
+                        fontFamily: 'Consolas',
+                        fontSize: 12,
+                        color: cam.ikincilMetin,
                       ),
                     ),
-                    const SizedBox(height: 10),
-                    FilledButton.icon(
-                      key: const Key('ver_kod_kopyala'),
-                      onPressed: () => _kopyala(_kod, 'Kod'),
-                      icon: const Icon(Icons.copy_rounded),
-                      label: const Text('Kodu kopyala'),
-                    ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton.icon(
+                    key: const Key('ver_kod_kopyala'),
+                    onPressed: () => _kopyala(_kod, 'Kod'),
+                    icon: const Icon(Icons.copy_rounded),
+                    label: const Text('Kodu kopyala'),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 12),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            '2. Parola',
-                            style: TextStyle(fontWeight: FontWeight.w700),
+            CamKatman.arka(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          '2. Parola',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 4),
+                        SelectableText(
+                          _parola,
+                          key: const Key('ver_parola'),
+                          style: const TextStyle(
+                            fontSize: 30,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 6,
                           ),
-                          const SizedBox(height: 4),
-                          SelectableText(
-                            _parola,
-                            key: const Key('ver_parola'),
-                            style: const TextStyle(
-                              fontSize: 30,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 6,
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
-                    OutlinedButton.icon(
-                      key: const Key('ver_parola_kopyala'),
-                      onPressed: () => _kopyala(_parola, 'Parola'),
-                      icon: const Icon(Icons.copy_rounded, size: 18),
-                      label: const Text('Kopyala'),
-                    ),
-                  ],
-                ),
+                  ),
+                  OutlinedButton.icon(
+                    key: const Key('ver_parola_kopyala'),
+                    onPressed: () => _kopyala(_parola, 'Parola'),
+                    icon: const Icon(Icons.copy_rounded, size: 18),
+                    label: const Text('Kopyala'),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 14),
-            Row(
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
               children: [
-                const Icon(Icons.timer_outlined, size: 18, color: Renk.soluk),
-                const SizedBox(width: 6),
-                Text(
-                  'Kod $dk:$sn içinde yenilenecek',
-                  key: const Key('ver_sure'),
-                  style: const TextStyle(color: Renk.soluk),
+                CamKatman.yuzen(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.timer_outlined,
+                        size: 16,
+                        color: cam.vurguMetin,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Kod $dk:$sn içinde yenilenecek',
+                        key: const Key('ver_sure'),
+                        style: TextStyle(color: cam.ikincilMetin, fontSize: 13),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Icon(
-                  _erisim.startsWith('İnternet')
-                      ? Icons.public
-                      : Icons.lan_outlined,
-                  size: 18,
-                  color: Renk.soluk,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    _erisim,
-                    key: const Key('ver_erisim'),
-                    style: const TextStyle(color: Renk.soluk),
+                CamKatman.yuzen(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _erisim.startsWith('İnternet')
+                            ? Icons.public
+                            : Icons.lan_outlined,
+                        size: 16,
+                        color: cam.vurguMetin,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          _erisim,
+                          key: const Key('ver_erisim'),
+                          style: TextStyle(
+                            color: cam.ikincilMetin,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
             if (_erisim.contains('Yalnız aynı ağdan'))
-              const Padding(
-                padding: EdgeInsets.only(left: 26, top: 6),
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
                 child: Text(
                   'İnternet bağlantını kontrol et. Kod birkaç dakikada bir kendiliğinden yenilenir.',
-                  key: Key('ver_ag_onerisi'),
-                  style: TextStyle(color: Renk.soluk),
+                  key: const Key('ver_ag_onerisi'),
+                  style: TextStyle(color: cam.ikincilMetin),
                 ),
               ),
             const SizedBox(height: 18),
-            const Text(
+            Text(
               'Biri bağlanmak istediğinde sana sorulacak. Onay vermeden kimse ekranını göremez.',
-              style: TextStyle(color: Renk.soluk, fontSize: 13),
+              style: TextStyle(color: cam.ikincilMetin, fontSize: 13),
             ),
             _guvenilenler(),
+            CamKatman.arka(
+              margin: const EdgeInsets.only(top: 18),
+              child: ExpansionTile(
+                key: const Key('ver_gelismis'),
+                expansionAnimationStyle: gloryAnimasyonStili(context),
+                title: const Text('Gelişmiş'),
+                children: [
+                  SwitchListTile(
+                    key: const Key('ver_otomatik_port'),
+                    title: const Text('Modemde otomatik bağlantı noktası aç'),
+                    subtitle: const Text(
+                      'Desteklenen modemlerde doğrudan bağlanmayı kolaylaştırır.',
+                    ),
+                    value: _otomatikPort,
+                    onChanged: (v) {
+                      setState(() => _otomatikPort = v);
+                      _baslat(sessiz: true);
+                    },
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextField(
+                          key: const Key('ver_ozel_parola'),
+                          controller: _ozelParola,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Kendi parolanı belirle (isteğe bağlı)',
+                            hintText: 'Boş bırakılırsa otomatik oluşur',
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            OutlinedButton(
+                              key: const Key('ver_ozel_uygula'),
+                              onPressed: () => _baslat(sessiz: true),
+                              child: const Text('Parolayı uygula'),
+                            ),
+                            TextButton.icon(
+                              key: const Key('ver_kod_yenile'),
+                              onPressed: () => _baslat(yeniKod: true),
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              label: const Text('Yeni kod oluştur'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         );
     }
@@ -580,7 +769,6 @@ class IstekKarari {
 }
 
 /// Gelen bağlantı isteği. Sonuç: null = reddet, [IstekKarari] = kabul (+izinler).
-
 class IstekPenceresi extends StatefulWidget {
   final String ad;
   final Duration sure;
@@ -627,89 +815,128 @@ class _IstekPenceresiDurum extends State<IstekPenceresi> {
 
   @override
   Widget build(BuildContext context) {
+    final cam = GloryCamTemasi.of(context);
     return AlertDialog(
-      title: Text(
-        '${widget.ad} bağlanmak istiyor',
-        key: const Key('istek_baslik'),
-        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (widget.kayitli)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 8),
-              child: Chip(
-                key: Key('istek_kayitli'),
-                avatar: Icon(Icons.verified_user_outlined, size: 18),
-                label: Text('Kayıtlı cihaz — kod gerekmedi'),
-              ),
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      contentPadding: EdgeInsets.zero,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: CamKatman.arka(
+          yaricap: 22,
+          padding: const EdgeInsets.all(22),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${widget.ad} bağlanmak istiyor',
+                  key: const Key('istek_baslik'),
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (widget.kayitli)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: CamKatman.yuzen(
+                      key: const Key('istek_kayitli'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.verified_user_outlined,
+                            size: 16,
+                            color: cam.vurguMetin,
+                          ),
+                          const SizedBox(width: 6),
+                          const Flexible(
+                            child: Text('Kayıtlı cihaz — kod gerekmedi'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                const Text('Kabul edersen ekranını görebilecek.'),
+                const SizedBox(height: 10),
+                CheckboxListTile(
+                  key: const Key('istek_kontrol'),
+                  contentPadding: EdgeInsets.zero,
+                  value: _kontrol,
+                  onChanged: (v) => setState(() => _kontrol = v ?? false),
+                  title: const Text('Fare ve klavye kontrolüne izin ver'),
+                ),
+                CheckboxListTile(
+                  key: const Key('istek_pano'),
+                  contentPadding: EdgeInsets.zero,
+                  value: _pano,
+                  onChanged: (v) => setState(() => _pano = v ?? false),
+                  title: const Text('Pano paylaşımı'),
+                  subtitle: const Text(
+                    'Kopyalanan metinler iki yönde paylaşılır.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+                CheckboxListTile(
+                  key: const Key('istek_dosya'),
+                  contentPadding: EdgeInsets.zero,
+                  value: _dosya,
+                  onChanged: (v) => setState(() => _dosya = v ?? false),
+                  title: const Text('Dosya almaya izin ver'),
+                  subtitle: Text(
+                    'Gelen dosyalar İndirilenler\\AfuDesk klasörüne kaydedilir.',
+                    style: TextStyle(color: cam.ikincilMetin, fontSize: 12),
+                  ),
+                ),
+                CheckboxListTile(
+                  key: const Key('istek_oyun_kolu'),
+                  contentPadding: EdgeInsets.zero,
+                  value: _oyunKolu,
+                  onChanged: (v) => setState(() => _oyunKolu = v ?? false),
+                  title: const Text('Oyun kolu'),
+                ),
+                Text(
+                  '$_kalan sn içinde yanıt vermezsen reddedilir.',
+                  style: TextStyle(color: cam.ikincilMetin, fontSize: 12),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      key: const Key('istek_red'),
+                      onPressed: () => Navigator.pop(context, null),
+                      child: const Text('Reddet'),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      key: const Key('istek_kabul'),
+                      onPressed: () => Navigator.pop(
+                        context,
+                        IstekKarari(
+                          kontrol: _kontrol,
+                          pano: _pano,
+                          dosya: _dosya,
+                          oyunKolu: _oyunKolu,
+                        ),
+                      ),
+                      child: const Text('Kabul et'),
+                    ),
+                  ],
+                ),
+              ],
             ),
-          const Text('Kabul edersen ekranını görebilecek.'),
-          const SizedBox(height: 10),
-          CheckboxListTile(
-            key: const Key('istek_kontrol'),
-            contentPadding: EdgeInsets.zero,
-            value: _kontrol,
-            onChanged: (v) => setState(() => _kontrol = v ?? false),
-            title: const Text('Fare ve klavye kontrolüne izin ver'),
           ),
-          CheckboxListTile(
-            key: const Key('istek_pano'),
-            contentPadding: EdgeInsets.zero,
-            value: _pano,
-            onChanged: (v) => setState(() => _pano = v ?? false),
-            title: const Text('Pano paylaşımı'),
-            subtitle: const Text(
-              'Kopyalanan metinler iki yönde paylaşılır.',
-              style: TextStyle(fontSize: 12),
-            ),
-          ),
-          CheckboxListTile(
-            key: const Key('istek_dosya'),
-            contentPadding: EdgeInsets.zero,
-            value: _dosya,
-            onChanged: (v) => setState(() => _dosya = v ?? false),
-            title: const Text('Dosya almaya izin ver'),
-            subtitle: const Text(
-              'Gelen dosyalar İndirilenler\\AfuDesk klasörüne kaydedilir.',
-              style: TextStyle(color: Renk.soluk, fontSize: 12),
-            ),
-          ),
-          CheckboxListTile(
-            key: const Key('istek_oyun_kolu'),
-            contentPadding: EdgeInsets.zero,
-            value: _oyunKolu,
-            onChanged: (v) => setState(() => _oyunKolu = v ?? false),
-            title: const Text('Oyun kolu'),
-          ),
-          Text(
-            '$_kalan sn içinde yanıt vermezsen reddedilir.',
-            style: const TextStyle(color: Renk.soluk, fontSize: 12),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          key: const Key('istek_red'),
-          onPressed: () => Navigator.pop(context, null),
-          child: const Text('Reddet'),
         ),
-        FilledButton(
-          key: const Key('istek_kabul'),
-          onPressed: () => Navigator.pop(
-            context,
-            IstekKarari(
-              kontrol: _kontrol,
-              pano: _pano,
-              dosya: _dosya,
-              oyunKolu: _oyunKolu,
-            ),
-          ),
-          child: const Text('Kabul et'),
-        ),
-      ],
+      ),
     );
   }
 }

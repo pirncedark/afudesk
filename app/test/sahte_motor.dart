@@ -18,6 +18,9 @@ class SahteMotor implements Motor {
   final oyunKoluDurumlari = <OyunKoluDurumu>[];
   Object? baglanHatasi;
   String? sonKod, sonParola;
+  String? sonHostParola;
+  bool? sonHostUpnp;
+  bool yeniKodIstendi = false;
   bool? sonPano;
   bool? sonDosyaIzni;
   bool? sonOyunKolu;
@@ -32,14 +35,39 @@ class SahteMotor implements Motor {
 
   final kayitli = <KayitliCihaz>[];
   final guvenilen = <KayitliCihaz>[];
+  String _cihazAdi = 'TEST-PC';
+  bool _arkaPlanAcik = false;
 
   @override
-  String cihazAdi() => 'TEST-PC';
+  String cihazAdi() => _cihazAdi;
+
+  @override
+  String cekirdekSurumu() => '1.10.23';
+
+  @override
+  Future<void> cihazAdiYukle() async {}
+
+  @override
+  Future<void> cihazAdiAyarla(String ad) async {
+    final temiz = ad.trim();
+    _cihazAdi = temiz.isEmpty ? 'TEST-PC' : temiz;
+    cagrilar.add('cihazAdi:$_cihazAdi');
+  }
+
+  @override
+  bool get arkaPlanAcik => _arkaPlanAcik;
 
   @override
   void arkaPlanBaslat() {
+    _arkaPlanAcik = true;
     cagrilar.add('arkaPlan');
     _durumuIzle();
+  }
+
+  @override
+  Future<void> arkaPlanDurdur() async {
+    _arkaPlanAcik = false;
+    cagrilar.add('arkaPlanDurdur');
   }
 
   @override
@@ -115,7 +143,12 @@ class SahteMotor implements Motor {
     required String ad,
     String parola = '',
     bool upnp = true,
+    bool yeniKod = false,
   }) async* {
+    _durumuIzle();
+    sonHostParola = parola;
+    sonHostUpnp = upnp;
+    yeniKodIstendi = yeniKod;
     cagrilar.add('hostBaslat:$ad');
     final son = _bagli ?? _sonHazir;
     if (son != null) yield son;

@@ -47,6 +47,14 @@ class SahteHesapServisi extends HesapServisi {
   }
 
   @override
+  Future<void> duraklat() async {
+    _hesap = null;
+    _uzaktan = false;
+    _baglantilar = [];
+    _yayinla();
+  }
+
+  @override
   Future<List<Cihaz>> bilgisayarlarim() async {
     _girisGerekli();
     return List.unmodifiable(_cihazlar);

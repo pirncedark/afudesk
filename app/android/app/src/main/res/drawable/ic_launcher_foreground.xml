@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <path
+        android:pathData="M256,80 A176,176 0 1,0 256,432 A176,176 0 1,0 256,80 Z"
+        android:fillColor="#24FFC800"/>
+    <!-- Katman 1: arka cam cercevesi -->
+    <path
+        android:pathData="M148,142 H316 A26,26 0 0,1 342,168 V288 A26,26 0 0,1 316,314 H148 A26,26 0 0,1 122,288 V168 A26,26 0 0,1 148,142 Z"
+        android:fillColor="#26FFFFFF"
+        android:strokeColor="#99FFC800"
+        android:strokeWidth="6"/>
+    <!-- Katman 2: on cam penceresi -->
+    <path
+        android:pathData="M196,192 H364 A28,28 0 0,1 392,220 V342 A28,28 0 0,1 364,370 H196 A28,28 0 0,1 168,342 V220 A28,28 0 0,1 196,192 Z"
+        android:fillColor="#CC111115"
+        android:strokeColor="#FFFFC800"
+        android:strokeWidth="8"/>
+    <path
+        android:pathData="M202,204 H358"
+        android:strokeColor="#CCFFF3B8"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"/>
+    <!-- A / baglanti vurgusu -->
+    <path
+        android:pathData="M236,328 L280,238 L324,328"
+        android:strokeColor="#FFFFC800"
+        android:strokeWidth="22"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"/>
+    <path
+        android:pathData="M252,302 H308"
+        android:strokeColor="#FFFFE066"
+        android:strokeWidth="16"
+        android:strokeLineCap="round"/>
+    <path
+        android:pathData="M280,226 A12,12 0 1,0 280,250 A12,12 0 1,0 280,226 Z"
+        android:fillColor="#FFFFF5C0"/>
+</vector>
