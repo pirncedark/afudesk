@@ -109,71 +109,141 @@ class _AnaSayfaDurum extends State<AnaSayfa> {
 
   Widget _kayitliCihazlar() {
     if (_kayitli.isEmpty) return const SizedBox.shrink();
+    final cam = GloryCamTemasi.of(context);
     return Column(
       key: const Key('kayitli_liste'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SizedBox(height: 24),
-        const Text(
-          'Kayıtlı cihazlar',
-          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+        const SizedBox(height: 22),
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Kayıtlı cihazlar',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+            ),
+            IconButton(
+              key: const Key('kayitli_yenile'),
+              tooltip: 'Yenile',
+              onPressed: _tazele,
+              icon: const Icon(Icons.refresh_rounded),
+            ),
+          ],
         ),
-        const SizedBox(height: 4),
-        const Text(
+        const SizedBox(height: 2),
+        Text(
           'Kod ve parola olmadan bağlan. Karşı taraf yine onay verir.',
-          style: TextStyle(color: Renk.soluk, fontSize: 13),
+          style: TextStyle(color: cam.ikincilMetin, fontSize: 13),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         for (final (i, c) in _kayitli.indexed)
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.computer_rounded, color: Renk.vurgu),
-              title: Wrap(
-                spacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(c.ad, key: Key('kayitli_ad_$i')),
-                  if (_acik.contains(c.kimlik))
-                    Row(
-                      key: Key('kayitli_acik_$i'),
-                      mainAxisSize: MainAxisSize.min,
-                      children: const [
-                        Icon(Icons.circle, color: Colors.green, size: 8),
-                        SizedBox(width: 4),
-                        Text(
-                          'Açık',
-                          style: TextStyle(color: Colors.green, fontSize: 12),
+          CamKatman.arka(
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.computer_rounded, color: cam.vurguMetin),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Wrap(
+                            spacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                c.ad,
+                                key: Key('kayitli_ad_$i'),
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              if (_acik.contains(c.kimlik))
+                                CamKatman.yuzen(
+                                  key: Key('kayitli_acik_$i'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: const [
+                                      Icon(
+                                        Icons.circle,
+                                        color: Renk.basari,
+                                        size: 8,
+                                      ),
+                                      SizedBox(width: 4),
+                                      Text(
+                                        'Açık',
+                                        style: TextStyle(
+                                          color: Renk.basari,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Son bağlanma: ${goreliZaman(c.sonGorulme)}${c.ad != c.asilAd ? ' · ${c.asilAd}' : ''}',
+                            style: TextStyle(
+                              color: cam.ikincilMetin,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      key: Key('kayitli_adla_$i'),
+                      tooltip: 'Adını değiştir',
+                      onPressed: () => _adla(c),
+                      icon: const Icon(Icons.edit_outlined),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.end,
+                  children: [
+                    TextButton(
+                      key: Key('kayitli_unut_$i'),
+                      onPressed: () => _unut(c),
+                      child: const Text('Unut'),
+                    ),
+                    OutlinedButton(
+                      key: Key('kayitli_terminal_$i'),
+                      onPressed: () => _git(
+                        OturumSayfasi(
+                          motor: motor,
+                          kayitliKimlik: c.kimlik,
+                          terminalleBasla: true,
                         ),
-                      ],
+                      ),
+                      child: const Text('Terminal'),
                     ),
-                ],
-              ),
-              subtitle: Text(
-                'Son bağlanma: ${goreliZaman(c.sonGorulme)}${c.ad != c.asilAd ? ' · ${c.asilAd}' : ''}',
-              ),
-              trailing: Wrap(
-                spacing: 6,
-                children: [
-                  IconButton(
-                    key: Key('kayitli_adla_$i'),
-                    tooltip: 'Adını değiştir',
-                    onPressed: () => _adla(c),
-                    icon: const Icon(Icons.edit_outlined),
-                  ),
-                  TextButton(
-                    key: Key('kayitli_unut_$i'),
-                    onPressed: () => _unut(c),
-                    child: const Text('Unut'),
-                  ),
-                  FilledButton(
-                    key: Key('kayitli_baglan_$i'),
-                    onPressed: () => _git(
-                      OturumSayfasi(motor: motor, kayitliKimlik: c.kimlik),
+                    FilledButton(
+                      key: Key('kayitli_baglan_$i'),
+                      onPressed: () => _git(
+                        OturumSayfasi(motor: motor, kayitliKimlik: c.kimlik),
+                      ),
+                      child: const Text('Bağlan'),
                     ),
-                    child: const Text('Bağlan'),
-                  ),
-                ],
-              ),
+                  ],
+                ),
+              ],
             ),
           ),
       ],
@@ -182,8 +252,9 @@ class _AnaSayfaDurum extends State<AnaSayfa> {
 
   @override
   Widget build(BuildContext context) {
+    final cam = GloryCamTemasi.of(context);
     return Scaffold(
-      appBar: AppBar(
+      appBar: GloryCamAppBar(
         actions: [
           IconButton(
             tooltip: 'Ayarlar',
@@ -192,87 +263,85 @@ class _AnaSayfaDurum extends State<AnaSayfa> {
           ),
         ],
       ),
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: ListView(
-              padding: const EdgeInsets.all(24),
-              children: [
-                const GuncelleKarti(),
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.desktop_windows_rounded,
-                      color: Renk.vurgu,
-                      size: 30,
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      'AfuDesk',
-                      style: Theme.of(context).textTheme.headlineMedium
-                          ?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  'Tek kodla uzak masaüstü — hesap ve modem ayarı gerekmez.',
-                  style: TextStyle(color: Renk.soluk),
-                ),
-                const SizedBox(height: 24),
-                LayoutBuilder(
-                  builder: (context, c) {
-                    final dar = c.maxWidth < 560;
-                    final kartlar = [
-                      _SecenekKarti(
-                        anahtar: const Key('secenek_ver'),
-                        simge: Icons.screen_share_rounded,
-                        baslik: 'Bağlantı ver',
-                        aciklama: motor.baglantiVerilebilir
-                            ? 'Ekranını paylaş. Sana bir kod ve parola verilir, bunları karşı tarafa gönder.'
-                            : 'Bu cihazdan ekran paylaşımı yakında. Şimdilik bir bilgisayara bağlanabilirsin.',
-                        onTap: motor.baglantiVerilebilir
-                            ? () => _git(BaglantiVerSayfasi(motor: motor))
-                            : null,
+      body: GloryZemin(
+        child: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: ListView(
+                padding: const EdgeInsets.all(24),
+                children: [
+                  const GuncelleKarti(),
+                  Row(
+                    children: [
+                      const AfuLogo(key: Key('ana_logo'), boyut: 38),
+                      const SizedBox(width: 12),
+                      Text(
+                        'AfuDesk',
+                        style: Theme.of(context).textTheme.headlineMedium
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
-                      _SecenekKarti(
-                        anahtar: const Key('secenek_baglan'),
-                        simge: Icons.cast_connected_rounded,
-                        baslik: 'Bağlan',
-                        aciklama:
-                            'Sana gönderilen kodu ve parolayı gir, karşı tarafın ekranına bağlan.',
-                        onTap: () => _git(BaglanSayfasi(motor: motor)),
-                      ),
-                    ];
-                    if (!motor.baglantiVerilebilir) {
-                      kartlar.setAll(0, [kartlar[1], kartlar[0]]);
-                    }
-                    return dar
-                        ? Column(
-                            children: [
-                              kartlar[0],
-                              const SizedBox(height: 14),
-                              kartlar[1],
-                            ],
-                          )
-                        // Yan yana kartlar aynı yükseklikte.
-                        : IntrinsicHeight(
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Tek kodla uzak masaüstü — hesap ve modem ayarı gerekmez.',
+                    style: TextStyle(color: cam.ikincilMetin),
+                  ),
+                  const SizedBox(height: 22),
+                  LayoutBuilder(
+                    builder: (context, c) {
+                      final dar = c.maxWidth < 560;
+                      final kartlar = [
+                        _SecenekKarti(
+                          anahtar: const Key('secenek_ver'),
+                          simge: Icons.screen_share_rounded,
+                          baslik: 'Bağlantı ver',
+                          aciklama: motor.baglantiVerilebilir
+                              ? 'Ekranını paylaş. Sana bir kod ve parola verilir, bunları karşı tarafa gönder.'
+                              : 'Bu cihazdan ekran paylaşımı yakında. Şimdilik bir bilgisayara bağlanabilirsin.',
+                          onTap: motor.baglantiVerilebilir
+                              ? () => _git(BaglantiVerSayfasi(motor: motor))
+                              : null,
+                        ),
+                        _SecenekKarti(
+                          anahtar: const Key('secenek_baglan'),
+                          simge: Icons.cast_connected_rounded,
+                          baslik: 'Bağlan',
+                          aciklama:
+                              'Sana gönderilen kodu ve parolayı gir, karşı tarafın ekranına bağlan.',
+                          onTap: () => _git(BaglanSayfasi(motor: motor)),
+                        ),
+                      ];
+                      if (!motor.baglantiVerilebilir) {
+                        kartlar.setAll(0, [kartlar[1], kartlar[0]]);
+                      }
+                      return dar
+                          ? Column(
                               children: [
-                                Expanded(child: kartlar[0]),
-                                const SizedBox(width: 14),
-                                Expanded(child: kartlar[1]),
+                                kartlar[0],
+                                const SizedBox(height: 14),
+                                kartlar[1],
                               ],
-                            ),
-                          );
-                  },
-                ),
-                _kayitliCihazlar(),
-                const SizedBox(height: 28),
-                const AfuUygulamalar(),
-              ],
+                            )
+                          // Yan yana kartlar aynı yükseklikte.
+                          : IntrinsicHeight(
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Expanded(child: kartlar[0]),
+                                  const SizedBox(width: 14),
+                                  Expanded(child: kartlar[1]),
+                                ],
+                              ),
+                            );
+                    },
+                  ),
+                  _kayitliCihazlar(),
+                  const SizedBox(height: 28),
+                  const AfuUygulamalar(),
+                ],
+              ),
             ),
           ),
         ),
@@ -300,42 +369,32 @@ class _SecenekKarti extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final kapali = onTap == null;
+    final cam = GloryCamTemasi.of(context);
     return Opacity(
       opacity: kapali ? 0.55 : 1,
-      child: Card(
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: anahtar,
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Renk.vurgu.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(simge, color: Renk.vurgu, size: 28),
-                ),
-                const SizedBox(height: 14),
-                Text(
-                  baslik,
-                  style: const TextStyle(
-                    fontSize: 19,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  aciklama,
-                  style: const TextStyle(color: Renk.soluk, height: 1.35),
-                ),
-              ],
+      child: GloryCamKart(
+        dokunmaAnahtari: anahtar,
+        onTap: onTap,
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            CamKatman.yuzen(
+              yaricap: 12,
+              padding: const EdgeInsets.all(10),
+              child: Icon(simge, color: cam.vurguMetin, size: 28),
             ),
-          ),
+            const SizedBox(height: 14),
+            Text(
+              baslik,
+              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              aciklama,
+              style: TextStyle(color: cam.ikincilMetin, height: 1.35),
+            ),
+          ],
         ),
       ),
     );

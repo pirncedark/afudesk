@@ -213,6 +213,7 @@ class GercekHesapServisi extends HesapServisi {
     }
   }
 
+  @override
   Future<void> duraklat() async {
     _oturumNesli++;
     _duraklatildi = true;

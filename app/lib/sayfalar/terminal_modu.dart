@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../tema.dart';
+
 /// Aynı oturumun kırpılmış karelerini gösterir; yeni bağlantı oluşturmaz.
 class TerminalModu extends StatelessWidget {
   final List<Map<String, dynamic>> terminaller;
@@ -50,15 +52,19 @@ class TerminalModu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cam = GloryCamTemasi.of(context);
     Widget dugme(String ad, String etiket, VoidCallback? islem) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: 2),
       child: OutlinedButton(
         key: Key('terminal_$ad'),
         style: OutlinedButton.styleFrom(
-          minimumSize: const Size(44, 40),
+          minimumSize: const Size(48, 48),
           padding: const EdgeInsets.symmetric(horizontal: 10),
           backgroundColor: ad == 'ctrl' && ctrl
-              ? Theme.of(context).colorScheme.primaryContainer
+              ? Renk.vurgu.withValues(alpha: 0.25)
+              : null,
+          side: ad == 'ctrl' && ctrl
+              ? const BorderSide(color: Renk.vurgu)
               : null,
         ),
         onPressed: islem,
@@ -90,34 +96,36 @@ class TerminalModu extends StatelessWidget {
             children: [
               if (MediaQuery.sizeOf(context).height >
                   MediaQuery.sizeOf(context).width)
-                Material(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: DropdownButton<String>(
-                      key: const Key('terminal_secici'),
-                      isExpanded: true,
-                      value: gecerliSecim,
-                      hint: const Text('Terminal seç'),
-                      items: [
-                        for (final t in benzersizTerminaller)
-                          DropdownMenuItem(
-                            value: '${t['id']}',
-                            child: Text(
-                              '${t['baslik'] ?? t['uygulama'] ?? 'Terminal'}',
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                CamKatman.arka(
+                  kenarCubugu: true,
+                  altKenar: true,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: DropdownButton<String>(
+                    key: const Key('terminal_secici'),
+                    isExpanded: true,
+                    underline: const SizedBox.shrink(),
+                    dropdownColor: cam.cubukCam,
+                    value: gecerliSecim,
+                    hint: const Text('Terminal seç'),
+                    items: [
+                      for (final t in benzersizTerminaller)
+                        DropdownMenuItem(
+                          value: '${t['id']}',
+                          child: Text(
+                            '${t['baslik'] ?? t['uygulama'] ?? 'Terminal'}',
+                            overflow: TextOverflow.ellipsis,
                           ),
-                      ],
-                      onChanged: terminalSec == null
-                          ? null
-                          : (id) {
-                              terminalSec!(
-                                benzersizTerminaller.firstWhere(
-                                  (t) => '${t['id']}' == id,
-                                ),
-                              );
-                            },
-                    ),
+                        ),
+                    ],
+                    onChanged: terminalSec == null
+                        ? null
+                        : (id) {
+                            terminalSec!(
+                              benzersizTerminaller.firstWhere(
+                                (t) => '${t['id']}' == id,
+                              ),
+                            );
+                          },
                   ),
                 ),
               Expanded(
@@ -140,7 +148,9 @@ class TerminalModu extends StatelessWidget {
                         !goruntuCanli(k) ||
                         k.width <= 0 ||
                         k.height <= 0) {
-                      return const Center(child: CircularProgressIndicator());
+                      return const GloryZemin(
+                        child: Center(child: CircularProgressIndicator()),
+                      );
                     }
                     final alan = Size(
                       c.maxWidth,
@@ -204,7 +214,10 @@ class TerminalModu extends StatelessWidget {
                   },
                 ),
               ),
-              Material(
+              CamKatman.yuzen(
+                kenarCubugu: true,
+                ustKenar: true,
+                padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Focus(
                   canRequestFocus: false,
                   descendantsAreFocusable: false,
@@ -224,7 +237,9 @@ class TerminalModu extends StatelessWidget {
                           klavyeAcik ? Icons.keyboard_hide : Icons.keyboard,
                         ),
                       ),
+                      const SizedBox(width: 4),
                       _BasKonusDugmesi(basKonus: basKonus),
+                      const SizedBox(width: 4),
                       Expanded(
                         child: SingleChildScrollView(
                           scrollDirection: Axis.horizontal,
@@ -319,15 +334,19 @@ class _BasKonusDugmesiState extends State<_BasKonusDugmesi> {
       child: Semantics(
         button: true,
         label: 'Space tuşunu basılı tut',
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
-          decoration: BoxDecoration(
-            color: _parmak == null
-                ? Theme.of(context).colorScheme.primaryContainer
-                : Theme.of(context).colorScheme.tertiaryContainer,
-            borderRadius: BorderRadius.circular(24),
+        child: CamKatman.yuzen(
+          daire: true,
+          secili: _parmak != null,
+          genislik: 48,
+          yukseklik: 48,
+          child: Center(
+            child: Icon(
+              _parmak == null ? Icons.mic_none : Icons.mic,
+              color: _parmak == null
+                  ? GloryCamTemasi.of(context).vurguMetin
+                  : Renk.vurguUstu,
+            ),
           ),
-          child: Icon(_parmak == null ? Icons.mic_none : Icons.mic),
         ),
       ),
     ),

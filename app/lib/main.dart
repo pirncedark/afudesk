@@ -37,6 +37,7 @@ Future<void> main() async {
     }
   }
   final motor = RustMotor();
+  await Future.wait([motor.cihazAdiYukle(), temaModuYukle()]);
   final hesap = GercekHesapServisi.rust(motor);
   // Restore after the UI/host starts; an offline PC must still open immediately.
   unawaited(
@@ -158,30 +159,40 @@ class _AfuDeskUygulamaDurum extends State<AfuDeskUygulama> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: _gezgin,
-      navigatorObservers: [AcilisGezgini()],
-      title: 'AfuDesk',
-      debugShowCheckedModeBanner: false,
-      theme: afuTema(),
-      routes: {
-        '/ayarlar': (_) => AyarlarSayfasi(hesapServisi: widget.hesapServisi),
-      },
-      builder: (context, child) => widget.hesapServisi == null
-          ? child!
-          : HesapBaglantiSeridi(servis: widget.hesapServisi!, child: child!),
-      home: widget.hesapServisi == null
-          ? AnaSayfa(motor: widget.motor)
-          : HesapSayfasi(
-              servis: widget.hesapServisi!,
-              kodlaBaglan: () {
-                _gezgin.currentState?.push(
-                  MaterialPageRoute(
-                    builder: (_) => AnaSayfa(motor: widget.motor),
-                  ),
-                );
-              },
-            ),
+    final azalt = hareketAzaltMi(context);
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: temaModuBildirici,
+      builder: (context, mod, _) => MaterialApp(
+        navigatorKey: _gezgin,
+        navigatorObservers: [AcilisGezgini()],
+        title: 'AfuDesk',
+        debugShowCheckedModeBanner: false,
+        theme: afuAcikTema(),
+        darkTheme: afuTema(),
+        themeMode: mod,
+        themeAnimationStyle: azalt ? AnimationStyle.noAnimation : null,
+        routes: {
+          '/ayarlar': (_) => AyarlarSayfasi(
+            hesapServisi: widget.hesapServisi,
+            motor: widget.motor,
+          ),
+        },
+        builder: (context, child) => widget.hesapServisi == null
+            ? child!
+            : HesapBaglantiSeridi(servis: widget.hesapServisi!, child: child!),
+        home: widget.hesapServisi == null
+            ? AnaSayfa(motor: widget.motor)
+            : HesapSayfasi(
+                servis: widget.hesapServisi!,
+                kodlaBaglan: () {
+                  _gezgin.currentState?.push(
+                    MaterialPageRoute(
+                      builder: (_) => AnaSayfa(motor: widget.motor),
+                    ),
+                  );
+                },
+              ),
+      ),
     );
   }
 }

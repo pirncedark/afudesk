@@ -3,3 +3,4 @@
 2026-11-30 · ipucu alt çubuğu kapatmıyor (UX) · v1.10.22
 2026-11-30 · geri çıkınca tekrar bağlanamama: kapat() Tokio dışı panik + kilit zehirlenmesi düzeltildi · v1.10.23
 2026-11-30 · geri çıkınca tekrar bağlanamama düzeltildi + kabul testleri geçti · v1.10.23 yayında
+2026-12-01 · Glory Glass ekranları, uygulama ikonları ve bağlantı denetimleri tamamlandı · Flutter 3.44.9 analizi temiz, 243 test geçti.

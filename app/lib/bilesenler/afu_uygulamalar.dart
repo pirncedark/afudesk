@@ -13,12 +13,24 @@ class AfuUygulama {
 }
 
 const afuUygulamalari = [
-  AfuUygulama('AfuDM', 'İndirme yöneticisi (Windows)', Icons.download_rounded,
-      'https://github.com/pirncedark/AfuDM/releases/latest'),
-  AfuUygulama('AfuTube', 'Video indirici (Android)', Icons.smart_display_rounded,
-      'https://github.com/pirncedark/AfuDM/releases?q=afutube'),
-  AfuUygulama('AfuRemote', 'Telefondan TV kumandası', Icons.settings_remote_rounded,
-      'https://github.com/pirncedark/AfuRemote/releases/latest'),
+  AfuUygulama(
+    'AfuDM',
+    'İndirme yöneticisi (Windows)',
+    Icons.download_rounded,
+    'https://github.com/pirncedark/AfuDM/releases/latest',
+  ),
+  AfuUygulama(
+    'AfuTube',
+    'Video indirici (Android)',
+    Icons.smart_display_rounded,
+    'https://github.com/pirncedark/AfuDM/releases?q=afutube',
+  ),
+  AfuUygulama(
+    'AfuRemote',
+    'Telefondan TV kumandası',
+    Icons.settings_remote_rounded,
+    'https://github.com/pirncedark/AfuRemote/releases/latest',
+  ),
 ];
 
 class AfuUygulamalar extends StatelessWidget {
@@ -28,21 +40,51 @@ class AfuUygulamalar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('Afu Uygulamaları', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-      const SizedBox(height: 10),
-      Wrap(spacing: 10, runSpacing: 10, children: [
-        for (final u in afuUygulamalari)
-          ActionChip(
-            key: Key('afu_${u.ad}'),
-            avatar: Icon(u.simge, size: 18, color: Renk.vurgu),
-            label: Text(u.ad),
-            tooltip: u.aciklama,
-            onPressed: () => ac != null
-                ? ac!(u.adres)
-                : launchUrl(Uri.parse(u.adres), mode: LaunchMode.externalApplication),
-          ),
-      ]),
-    ]);
+    final cam = GloryCamTemasi.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Afu Uygulamaları',
+          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            for (final u in afuUygulamalari)
+              Tooltip(
+                message: u.aciklama,
+                child: CamKatman.yuzen(
+                  dokunmaAnahtari: Key('afu_${u.ad}'),
+                  yaricap: 14,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 11,
+                  ),
+                  onTap: () => ac != null
+                      ? ac!(u.adres)
+                      : launchUrl(
+                          Uri.parse(u.adres),
+                          mode: LaunchMode.externalApplication,
+                        ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(u.simge, size: 18, color: cam.vurguMetin),
+                      const SizedBox(width: 8),
+                      Text(
+                        u.ad,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
   }
 }
