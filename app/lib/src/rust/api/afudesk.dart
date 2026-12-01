@@ -4,10 +4,10 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../frb_generated.dart';
-
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `host_adresleri`, `host_dto`, `host_komut`, `izleyici_kilidi`, `izleyici_pompala`, `kayitlar`, `rt`, `terminal_komutu`, `veri`
+// These functions are ignored because they are not marked as `pub`: `girdi_kuyrugu_kur`, `host_adresleri`, `host_dto`, `host_durdur_ic`, `host_komut`, `izleyici_kilidi`, `izleyici_pompala`, `kayitlar`, `rt`, `ses_yer_ayir`, `terminal_komutu`, `veri`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `GirdiIsi`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Uygulama açılışında çağrılır: kimlik ve kayıtlı cihazlar bu klasörde saklanır.

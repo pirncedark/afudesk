@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:afudesk/motor.dart';
 import 'package:afudesk/sayfalar/ana.dart';
 import 'package:afudesk/sayfalar/oyun_modu.dart';
+import 'package:afudesk/sayfalar/oyun_olcum.dart';
 import 'package:afudesk/src/rust/api/oyun.dart';
 import 'package:afudesk/src/rust/frb_generated.dart';
 import 'package:flutter/material.dart';
@@ -30,10 +33,19 @@ class _OyunKoprusu implements RustLibApi {
     required String codec,
     int? bitrateKbps,
     required bool surround,
+    required bool performansKatmani,
   }) async {
     baslayan = '$hedef/$genislik/$yukseklik/$fps/$codec/$bitrateKbps/$surround';
+    katman = performansKatmani;
     return null;
   }
+
+  bool? katman;
+  @override
+  Stream<OyunOlcum> crateApiOyunOyunOlcum({required String hedef}) =>
+      const Stream.empty();
+  @override
+  Future<void> crateApiOyunOyunOlcumDurdur() async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -136,6 +148,7 @@ void main() {
       await t.tap(find.text('Başlat'));
       await t.pump();
       expect(kopru.baslayan, 'ev-id/1920/1080/60/auto/50000/false');
+      expect(kopru.katman, isTrue);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
@@ -182,5 +195,53 @@ void main() {
       expect(metotlar, ['kurulu', 'baslat']);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'Ölçüm kartı gerçek akıştan değer gösterir; Ctrl+F gizler/gösterir',
+    (t) async {
+      t.view.physicalSize = const Size(1000, 1500);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final akis = StreamController<int?>();
+      addTearDown(akis.close);
+      final ayar = <String, String>{};
+      await t.pumpWidget(
+        MaterialApp(
+          home: OyunModuSayfasi(
+            hedef: 'ev-id',
+            ad: 'Oyun Bilgisayarı',
+            cevrimici: true,
+            olcum: akis.stream,
+            ayarOku: (a) async => ayar[a],
+            ayarYaz: (a, d) async => ayar[a] = d,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('—'), findsOneWidget);
+      expect(find.textContaining('hedef 60'), findsOneWidget);
+      expect(find.textContaining('Ctrl+Alt+Shift+S'), findsOneWidget);
+      akis.add(12);
+      await t.pumpAndSettle();
+      expect(find.text('12 ms'), findsOneWidget);
+      expect(gecikmeRengi(12), isNot(gecikmeRengi(50)));
+      expect(gecikmeRengi(50), isNot(gecikmeRengi(120)));
+
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pumpAndSettle();
+      expect(find.byType(OyunOlcumKarti), findsNothing);
+      expect(ayar['oyunOlcumGorunur'], '0');
+
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pumpAndSettle();
+      expect(find.byType(OyunOlcumKarti), findsOneWidget);
+      expect(ayar['oyunOlcumGorunur'], '1');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 }

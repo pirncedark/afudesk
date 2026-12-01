@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../guncelleme.dart';
 import '../src/rust/api/oyun.dart' as oyun;
 import '../tema.dart';
+import 'oyun_olcum.dart';
 import 'sunshine.dart';
 export 'sunshine.dart' show SunshineDugmesi;
 
@@ -26,11 +29,19 @@ const _codecAdlari = {
 class OyunModuSayfasi extends StatefulWidget {
   final String hedef, ad;
   final bool cevrimici;
+
+  /// Testler için: gerçek ölçüm akışı ve yerel ayar okuma/yazma yerine konur.
+  final Stream<int?>? olcum;
+  final Future<String?> Function(String)? ayarOku;
+  final Future<void> Function(String, String)? ayarYaz;
   const OyunModuSayfasi({
     super.key,
     required this.hedef,
     required this.ad,
     required this.cevrimici,
+    this.olcum,
+    this.ayarOku,
+    this.ayarYaz,
   });
 
   @override
@@ -51,6 +62,11 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
   final _boy = TextEditingController(text: '1080');
   final _mbps = TextEditingController(text: '50');
   final _form = GlobalKey<FormState>();
+  bool _gorunur = true;
+  Stream<int?>? _rtt;
+
+  Future<String?> _oku(String a) => (widget.ayarOku ?? yerelAyarOku)(a);
+  Future<void> _yaz(String a, String d) => (widget.ayarYaz ?? yerelAyarYaz)(a, d);
 
   @override
   void initState() {
@@ -58,13 +74,43 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
     WidgetsBinding.instance.addObserver(this);
     _denetle();
     _ilkAcilis();
+    _olcumuBaslat();
+  }
+
+  Future<void> _olcumuBaslat() async {
+    try {
+      _gorunur = await _oku('oyunOlcumGorunur') != '0';
+      if (mounted) setState(() {});
+    } catch (_) {
+      // Ayar okunamazsa gösterge açık kalır.
+    }
+    if (widget.olcum != null) {
+      _rtt = widget.olcum!.asBroadcastStream();
+    } else if (_windows) {
+      _rtt = oyun
+          .oyunOlcum(hedef: widget.hedef)
+          .map<int?>((o) => o.rttMs)
+          .asBroadcastStream();
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// Ctrl+F: metin alanı odaktayken çalışmaz.
+  bool get _gostergeDugmesiAcik =>
+      FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<EditableText>() ==
+      null;
+
+  void _gostergeyiDegistir() {
+    setState(() => _gorunur = !_gorunur);
+    _yaz('oyunOlcumGorunur', _gorunur ? '1' : '0').catchError((_) {});
   }
 
   Future<void> _ilkAcilis() async {
     try {
-      if (await yerelAyarOku('oyunIpucu') != '1' && mounted) {
+      if (await _oku('oyunIpucu') != '1' && mounted) {
         setState(() => _ipucu = true);
-        await yerelAyarYaz('oyunIpucu', '1');
+        await _yaz('oyunIpucu', '1');
       }
     } catch (_) {
       // Depolama erişilemezse oyun yine açılabilir.
@@ -161,12 +207,16 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
       codec: _codec,
       bitrateKbps: _manuel ? (mbps! * 1000).round() : null,
       surround: _surround,
+      performansKatmani: _gorunur,
     );
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (widget.olcum == null && _windows) {
+      oyun.oyunOlcumDurdur().catchError((_) {});
+    }
     _en.dispose();
     _boy.dispose();
     _mbps.dispose();
@@ -237,6 +287,10 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
               ),
           ],
         ),
+        if (_gorunur && _rtt != null) ...[
+          const SizedBox(height: 6),
+          OyunOlcumKarti(rtt: _rtt!, hedefFps: _fps),
+        ],
       ],
     );
   }
@@ -302,7 +356,25 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => Shortcuts(
+    shortcuts: const {
+      SingleActivator(LogicalKeyboardKey.keyF, control: true):
+          _GostergeNiyeti(),
+    },
+    child: Actions(
+      actions: {
+        _GostergeNiyeti: CallbackAction<_GostergeNiyeti>(
+          onInvoke: (_) {
+            if (_gostergeDugmesiAcik) _gostergeyiDegistir();
+            return null;
+          },
+        ),
+      },
+      child: Focus(autofocus: true, child: _iskelet(context)),
+    ),
+  );
+
+  Widget _iskelet(BuildContext context) => Scaffold(
     appBar: const GloryCamAppBar(title: Text('Oyun Modu')),
     body: GloryZemin(child: SafeArea(
       child: Center(
@@ -398,4 +470,8 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
       ),
     )),
   );
+}
+
+class _GostergeNiyeti extends Intent {
+  const _GostergeNiyeti();
 }

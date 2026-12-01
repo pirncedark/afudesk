@@ -68,7 +68,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -2033286552;
+  int get rustContentHash => 360943295;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -193,11 +193,16 @@ abstract class RustLibApi extends BaseApi {
     required String codec,
     int? bitrateKbps,
     required bool surround,
+    required bool performansKatmani,
   });
 
   Future<OyunBilgi> crateApiOyunOyunDurum();
 
   Future<String?> crateApiOyunOyunEslesmeAc();
+
+  Stream<OyunOlcum> crateApiOyunOyunOlcum({required String hedef});
+
+  Future<void> crateApiOyunOyunOlcumDurdur();
 
   Future<String?> crateApiOyunSunshinePin({
     required String kullanici,
@@ -1201,6 +1206,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String codec,
     int? bitrateKbps,
     required bool surround,
+    required bool performansKatmani,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1213,6 +1219,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(codec, serializer);
           sse_encode_opt_box_autoadd_u_32(bitrateKbps, serializer);
           sse_encode_bool(surround, serializer);
+          sse_encode_bool(performansKatmani, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1233,6 +1240,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           codec,
           bitrateKbps,
           surround,
+          performansKatmani,
         ],
         apiImpl: this,
       ),
@@ -1249,6 +1257,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       "codec",
       "bitrateKbps",
       "surround",
+      "performansKatmani",
     ],
   );
 
@@ -1307,6 +1316,68 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "oyun_eslesme_ac", argNames: []);
 
   @override
+  Stream<OyunOlcum> crateApiOyunOyunOlcum({required String hedef}) {
+    final olaylar = RustStreamSink<OyunOlcum>();
+    unawaited(
+      handler.executeNormal(
+        NormalTask(
+          callFfi: (port_) {
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            sse_encode_String(hedef, serializer);
+            sse_encode_StreamSink_oyun_olcum_Sse(olaylar, serializer);
+            pdeCallFfi(
+              generalizedFrbRustBinding,
+              serializer,
+              funcId: 38,
+              port: port_,
+            );
+          },
+          codec: SseCodec(
+            decodeSuccessData: sse_decode_unit,
+            decodeErrorData: null,
+          ),
+          constMeta: kCrateApiOyunOyunOlcumConstMeta,
+          argValues: [hedef, olaylar],
+          apiImpl: this,
+        ),
+      ),
+    );
+    return olaylar.stream;
+  }
+
+  TaskConstMeta get kCrateApiOyunOyunOlcumConstMeta => const TaskConstMeta(
+    debugName: "oyun_olcum",
+    argNames: ["hedef", "olaylar"],
+  );
+
+  @override
+  Future<void> crateApiOyunOyunOlcumDurdur() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 39,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiOyunOyunOlcumDurdurConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOyunOyunOlcumDurdurConstMeta =>
+      const TaskConstMeta(debugName: "oyun_olcum_durdur", argNames: []);
+
+  @override
   Future<String?> crateApiOyunSunshinePin({
     required String kullanici,
     required String parola,
@@ -1324,7 +1395,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 38,
+            funcId: 40,
             port: port_,
           );
         },
@@ -1350,7 +1421,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 39)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 41)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1373,7 +1444,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(yol, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 40)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 42)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1405,6 +1476,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   RustStreamSink<IzleyiciOlayi> dco_decode_StreamSink_izleyici_olayi_Sse(
     dynamic raw,
   ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    throw UnimplementedError();
+  }
+
+  @protected
+  RustStreamSink<OyunOlcum> dco_decode_StreamSink_oyun_olcum_Sse(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     throw UnimplementedError();
   }
@@ -1616,6 +1693,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  OyunOlcum dco_decode_oyun_olcum(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 1)
+      throw Exception('unexpected arr length: expect 1 but see ${arr.length}');
+    return OyunOlcum(rttMs: dco_decode_opt_box_autoadd_u_32(arr[0]));
+  }
+
+  @protected
   int dco_decode_u_16(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -1662,6 +1748,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @protected
   RustStreamSink<IzleyiciOlayi> sse_decode_StreamSink_izleyici_olayi_Sse(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    throw UnimplementedError('Unreachable ()');
+  }
+
+  @protected
+  RustStreamSink<OyunOlcum> sse_decode_StreamSink_oyun_olcum_Sse(
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -1950,6 +2044,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  OyunOlcum sse_decode_oyun_olcum(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_rttMs = sse_decode_opt_box_autoadd_u_32(deserializer);
+    return OyunOlcum(rttMs: var_rttMs);
+  }
+
+  @protected
   int sse_decode_u_16(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint16();
@@ -2014,6 +2115,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.setupAndSerialize(
         codec: SseCodec(
           decodeSuccessData: sse_decode_izleyici_olayi,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+      ),
+      serializer,
+    );
+  }
+
+  @protected
+  void sse_encode_StreamSink_oyun_olcum_Sse(
+    RustStreamSink<OyunOlcum> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(
+      self.setupAndSerialize(
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_oyun_olcum,
           decodeErrorData: sse_decode_AnyhowException,
         ),
       ),
@@ -2232,6 +2350,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.sunshineSurum, serializer);
     sse_encode_opt_box_autoadd_bool(self.servisCalisiyor, serializer);
     sse_encode_list_String(self.kodlayicilar, serializer);
+  }
+
+  @protected
+  void sse_encode_oyun_olcum(OyunOlcum self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_box_autoadd_u_32(self.rttMs, serializer);
   }
 
   @protected

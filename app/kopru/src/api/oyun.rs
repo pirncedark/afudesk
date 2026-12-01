@@ -1,6 +1,9 @@
 use super::{afudesk, google};
-use afudesk_core::oyun::{moonlight, sunshine, Codec, Cozunurluk, OyunAyar, OyunHata};
+use crate::frb_generated::StreamSink;
+use afudesk_core::oyun::{moonlight, olcum, sunshine, Codec, Cozunurluk, OyunAyar, OyunHata};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 #[derive(Clone)]
 pub struct OyunBilgi {
@@ -95,6 +98,7 @@ pub fn oyun_baslat(
     codec: String,
     bitrate_kbps: Option<u32>,
     surround: bool,
+    performans_katmani: bool,
 ) -> Option<String> {
     let codec = match codec.as_str() {
         "auto" => Codec::Auto,
@@ -119,6 +123,7 @@ pub fn oyun_baslat(
         codec,
         bitrate_kbps,
         surround,
+        performans_katmani,
         ..OyunAyar::default()
     };
     if let Err(OyunHata::GecersizGirdi(mesaj)) = ayar.dogrula() {
@@ -131,6 +136,36 @@ pub fn oyun_baslat(
         Ok(arglar) => baslat(&arglar),
         Err(_) => Some("Oyun ayarlarını kontrol edip tekrar dene.".into()),
     }
+}
+
+/// Canli olcum ornegi: `rtt_ms` yalniz gercekten olculduyse dolu, olculemezse `None`.
+#[derive(Clone)]
+pub struct OyunOlcum {
+    pub rtt_ms: Option<u32>,
+}
+
+static OLCUM_NO: AtomicU64 = AtomicU64::new(0);
+
+/// Sunshine host portuna TCP baglanti suresini 2 sn'de bir olcer ve akitir.
+pub fn oyun_olcum(hedef: String, olaylar: StreamSink<OyunOlcum>) {
+    let no = OLCUM_NO.fetch_add(1, Ordering::SeqCst) + 1;
+    let Some(adres) = hedef_adresi(&hedef).and_then(|a| a.parse().ok()) else {
+        return;
+    };
+    afudesk::rt().spawn(async move {
+        while OLCUM_NO.load(Ordering::SeqCst) == no {
+            let hedef = SocketAddr::new(adres, olcum::SUNSHINE_PORT);
+            let rtt_ms = olcum::tcp_rtt_ms(hedef, Duration::from_secs(1)).await;
+            if olaylar.add(OyunOlcum { rtt_ms }).is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+}
+
+pub fn oyun_olcum_durdur() {
+    OLCUM_NO.fetch_add(1, Ordering::SeqCst);
 }
 
 pub fn sunshine_pin(

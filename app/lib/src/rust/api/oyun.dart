@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `akis_adresi`, `baslat`, `hedef_adresi`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`
 
 Future<bool> moonlightKurulu() =>
     RustLib.instance.api.crateApiOyunMoonlightKurulu();
@@ -25,6 +25,7 @@ Future<String?> oyunBaslat({
   required String codec,
   int? bitrateKbps,
   required bool surround,
+  required bool performansKatmani,
 }) => RustLib.instance.api.crateApiOyunOyunBaslat(
   hedef: hedef,
   genislik: genislik,
@@ -33,7 +34,15 @@ Future<String?> oyunBaslat({
   codec: codec,
   bitrateKbps: bitrateKbps,
   surround: surround,
+  performansKatmani: performansKatmani,
 );
+
+/// Sunshine host portuna TCP baglanti suresini 2 sn'de bir olcer ve akitir.
+Stream<OyunOlcum> oyunOlcum({required String hedef}) =>
+    RustLib.instance.api.crateApiOyunOyunOlcum(hedef: hedef);
+
+Future<void> oyunOlcumDurdur() =>
+    RustLib.instance.api.crateApiOyunOyunOlcumDurdur();
 
 Future<String?> sunshinePin({
   required String kullanici,
@@ -88,4 +97,21 @@ class OyunBilgi {
           sunshineSurum == other.sunshineSurum &&
           servisCalisiyor == other.servisCalisiyor &&
           kodlayicilar == other.kodlayicilar;
+}
+
+/// Canli olcum ornegi: `rtt_ms` yalniz gercekten olculduyse dolu, olculemezse `None`.
+class OyunOlcum {
+  final int? rttMs;
+
+  const OyunOlcum({this.rttMs});
+
+  @override
+  int get hashCode => rttMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OyunOlcum &&
+          runtimeType == other.runtimeType &&
+          rttMs == other.rttMs;
 }

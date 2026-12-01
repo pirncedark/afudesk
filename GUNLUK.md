@@ -11,3 +11,4 @@
 2026-12-01 · 1.10.24: Glory Glass sarı-siyah tema + masaüstü launcher oto güncelleme + Codex 4'lü taramanın 41 düzeltmesi (Sonnet) · rust 216, köprü 18, flutter 23/24 dosya
 2026-12-01 · 1.10.25: release/1.10.24 birleşti, Oyun Modu kartı + Glory Glass oyun/Sunshine ekranları, sahte ölçüm kaldırıldı · feature/game-mode (push yok)
 2026-12-01 · Windows başlık çubuğu Glory Glass sarı-siyah (DWM) · derleme geçti, görsel test yok (feature/game-mode, push yok)
+2026-12-01 · AfuDesk Oyun Modu: gercek RTT olcumu (TCP 47989) + Ctrl+F gosterge + Moonlight performans katmani · commit feature/game-mode

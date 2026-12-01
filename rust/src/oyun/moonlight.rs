@@ -276,6 +276,11 @@ pub fn stream_argumanlari(
         arglar.push("--no-multi-controller".to_string());
     }
 
+    // Moonlight'in kendi katmani; baska bir kaynaktan FPS okunamaz (olcum.rs).
+    if ayar.performans_katmani {
+        arglar.push("--performance-overlay".to_string());
+    }
+
     Ok(arglar)
 }
 
@@ -580,6 +585,7 @@ fn test_yuksek_profil_4k120_hevc_argumanlari() {
         ekran_modu: EkranModu::Borderless,
         coklu_kumanda: true,
         surround: true,
+        performans_katmani: true,
     };
     let args = stream_argumanlari("127.0.0.1", "Desktop", &ayar).expect("gecerli 4K120 ayar");
     let beklenen_parca = [
@@ -594,6 +600,8 @@ fn test_yuksek_profil_4k120_hevc_argumanlari() {
         "borderless",
         "--audio-config",
         "5.1-surround",
+        "--multi-controller",
+        "--performance-overlay",
     ];
     let eslesti = args.windows(beklenen_parca.len()).any(|w| {
         w.iter()
@@ -611,6 +619,7 @@ fn test_yuksek_profil_4k120_hevc_argumanlari() {
         ekran_modu: EkranModu::Windowed,
         coklu_kumanda: false,
         surround: false,
+        performans_katmani: false,
     };
     let qhd_args = stream_argumanlari("127.0.0.1", "Desktop", &qhd_av1).unwrap();
     assert!(qhd_args.contains(&"--1440".to_string()));

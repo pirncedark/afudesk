@@ -4,10 +4,9 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../frb_generated.dart';
-
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adresleri_yenile`, `cihaz`, `etkin_hesap`, `guvenli_islem_hatasi`, `guvenli_panik_mesaji`, `hesap`, `islem_yap`, `istemciler`, `kalici_yenile`, `masaustu_sir`, `oku`, `oturum_sonucu`, `panik_tanisini_kur`, `taze_hesap`, `web_istemci`, `yaz`, `yenileme_gerekli`
+// These functions are ignored because they are not marked as `pub`: `adresleri_yenile`, `android_istemci`, `cihaz`, `etkin_hesap`, `guvenli_islem_hatasi`, `guvenli_panik_mesaji`, `hesap`, `islem_yap`, `istemciler`, `kalici_yenile`, `masaustu_sir`, `oku`, `oturum_sonucu`, `panik_tanisini_kur`, `taze_hesap`, `web_istemci`, `yaz`, `yenileme_gerekli`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Bekleyen`, `KaliciOturum`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`
 

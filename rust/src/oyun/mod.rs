@@ -4,6 +4,7 @@
 //! gomulmez; yalniz harici surec olarak kabuksuz calistirilir.
 
 pub mod moonlight;
+pub mod olcum;
 pub mod sunshine;
 
 use serde::{Deserialize, Serialize};
@@ -95,6 +96,9 @@ pub struct OyunAyar {
     pub coklu_kumanda: bool,
     #[serde(default)]
     pub surround: bool,
+    /// Moonlight'in kendi performans katmani (FPS, kod cozme/ag gecikmesi) oyun icinde gosterilir.
+    #[serde(default)]
+    pub performans_katmani: bool,
 }
 
 impl OyunAyar {
@@ -108,6 +112,7 @@ impl OyunAyar {
             ekran_modu: EkranModu::Fullscreen,
             coklu_kumanda: true,
             surround: false,
+            performans_katmani: false,
         }
     }
 

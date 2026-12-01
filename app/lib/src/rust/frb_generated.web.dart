@@ -34,6 +34,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<OyunOlcum> dco_decode_StreamSink_oyun_olcum_Sse(dynamic raw);
+
+  @protected
   String dco_decode_String(dynamic raw);
 
   @protected
@@ -100,6 +103,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OyunBilgi dco_decode_oyun_bilgi(dynamic raw);
 
   @protected
+  OyunOlcum dco_decode_oyun_olcum(dynamic raw);
+
+  @protected
   int dco_decode_u_16(dynamic raw);
 
   @protected
@@ -124,6 +130,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RustStreamSink<IzleyiciOlayi> sse_decode_StreamSink_izleyici_olayi_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<OyunOlcum> sse_decode_StreamSink_oyun_olcum_Sse(
     SseDeserializer deserializer,
   );
 
@@ -196,6 +207,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OyunBilgi sse_decode_oyun_bilgi(SseDeserializer deserializer);
 
   @protected
+  OyunOlcum sse_decode_oyun_olcum(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_16(SseDeserializer deserializer);
 
   @protected
@@ -225,6 +239,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_StreamSink_izleyici_olayi_Sse(
     RustStreamSink<IzleyiciOlayi> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_oyun_olcum_Sse(
+    RustStreamSink<OyunOlcum> self,
     SseSerializer serializer,
   );
 
@@ -302,6 +322,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_oyun_bilgi(OyunBilgi self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_oyun_olcum(OyunOlcum self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_16(int self, SseSerializer serializer);
