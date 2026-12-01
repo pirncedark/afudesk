@@ -16,6 +16,31 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
+#ifndef DWMWA_TEXT_COLOR
+#define DWMWA_TEXT_COLOR 36
+#endif
+
+// Glory Glass baslik cubugu (COLORREF = 0x00BBGGRR). Windows 10'da DWM bu
+// ozellikleri reddeder; donus degeri yok sayilir.
+void ApplyGloryGlassCaption(HWND window) {
+  const BOOL dark = TRUE;
+  const COLORREF caption = RGB(0x08, 0x08, 0x0A);  // Renk.zemin
+  const COLORREF text = RGB(0xFF, 0xC8, 0x00);     // Renk.vurgu
+  const COLORREF border = RGB(0x99, 0x78, 0x00);   // vurgu %60
+  DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark,
+                        sizeof(dark));
+  DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &caption,
+                        sizeof(caption));
+  DwmSetWindowAttribute(window, DWMWA_TEXT_COLOR, &text, sizeof(text));
+  DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border, sizeof(border));
+}
+
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
 /// Registry key for app theme preference.
@@ -97,7 +122,8 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
     window_class.hInstance = GetModuleHandle(nullptr);
     window_class.hIcon =
         LoadIcon(window_class.hInstance, MAKEINTRESOURCE(IDI_APP_ICON));
-    window_class.hbrBackground = 0;
+    window_class.hbrBackground =
+        static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
     window_class.lpszMenuName = nullptr;
     window_class.lpfnWndProc = Win32Window::WndProc;
     RegisterClass(&window_class);
@@ -145,6 +171,7 @@ bool Win32Window::Create(const std::wstring& title,
   }
 
   UpdateTheme(window);
+  ApplyGloryGlassCaption(window);
 
   return OnCreate();
 }
@@ -215,6 +242,7 @@ Win32Window::MessageHandler(HWND hwnd,
 
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
+      ApplyGloryGlassCaption(hwnd);
       return 0;
   }
 
