@@ -196,7 +196,13 @@ pub struct Birlestirici {
     /// Her döşemeye en son uygulanan kare sırası: kareler bağımsız akışlardan
     /// sırasız gelebilir; eski kare yeni içeriğin üstüne yazamaz.
     doseme_sira: std::collections::HashMap<(u32, u32), u64>,
+    /// Geçerli tamponun boyutunu belirleyen karenin sırası (boyut nesli): daha eski
+    /// sıralı farklı boyutlu kare, çözünürlük değişiminden sonra gelen eski karedir.
+    boyut_sira: u64,
 }
+
+/// Tek karenin tampon üst sınırı (piksel): 8192x8192 RGBA = 256 MiB.
+const AZAMI_PIKSEL: u64 = 8192 * 8192;
 
 impl Default for Birlestirici {
     fn default() -> Self {
@@ -207,6 +213,7 @@ impl Default for Birlestirici {
                 rgba: Vec::new(),
             },
             doseme_sira: Default::default(),
+            boyut_sira: 0,
         }
     }
 }
@@ -217,7 +224,15 @@ impl Birlestirici {
             k.genislik > 0 && k.yukseklik > 0 && k.genislik <= 16384 && k.yukseklik <= 16384,
             "geçersiz kare boyutu"
         );
+        anyhow::ensure!(
+            k.genislik as u64 * k.yukseklik as u64 <= AZAMI_PIKSEL,
+            "kare çok büyük"
+        );
         if k.genislik != self.goruntu.genislik || k.yukseklik != self.goruntu.yukseklik {
+            if !self.goruntu.rgba.is_empty() && k.sira <= self.boyut_sira {
+                return Ok(()); // çözünürlük değişiminden önceki eski nesil kare
+            }
+            self.boyut_sira = k.sira;
             self.goruntu = Goruntu {
                 genislik: k.genislik,
                 yukseklik: k.yukseklik,
@@ -228,7 +243,10 @@ impl Birlestirici {
         let satir = (k.genislik * 4) as usize;
         for d in &k.dosemeler {
             anyhow::ensure!(
-                d.gen > 0 && d.yuk > 0 && d.x + d.gen <= k.genislik && d.y + d.yuk <= k.yukseklik,
+                d.gen > 0
+                    && d.yuk > 0
+                    && d.x as u64 + d.gen as u64 <= k.genislik as u64
+                    && d.y as u64 + d.yuk as u64 <= k.yukseklik as u64,
                 "döşeme ekran dışında"
             );
             let son = self.doseme_sira.entry((d.x, d.y)).or_insert(0);
@@ -239,15 +257,28 @@ impl Birlestirici {
             let coz = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&d.jpeg))?;
             let (gw, gh) = coz.dimensions();
             anyhow::ensure!(gw == d.gen && gh == d.yuk, "döşeme boyutu uyuşmuyor");
-            let mut rgb = vec![0u8; coz.total_bytes() as usize];
+            let kanal = match coz.color_type() {
+                image::ColorType::Rgb8 => 3usize,
+                image::ColorType::L8 => 1usize,
+                _ => continue, // desteklenmeyen piksel biçimi: döşemeyi atla
+            };
+            let beklenen = gw as usize * gh as usize * kanal;
+            if coz.total_bytes() as usize != beklenen {
+                continue;
+            }
+            let mut rgb = vec![0u8; beklenen];
             coz.read_image(&mut rgb)?;
             for yy in 0..d.yuk {
                 let hedef = (d.y + yy) as usize * satir + d.x as usize * 4;
-                let kaynak = (yy * d.gen * 3) as usize;
+                let kaynak = (yy * d.gen) as usize * kanal;
                 for xx in 0..d.gen as usize {
                     let h = hedef + xx * 4;
-                    let s = kaynak + xx * 3;
-                    self.goruntu.rgba[h..h + 3].copy_from_slice(&rgb[s..s + 3]);
+                    let s = kaynak + xx * kanal;
+                    if kanal == 3 {
+                        self.goruntu.rgba[h..h + 3].copy_from_slice(&rgb[s..s + 3]);
+                    } else {
+                        self.goruntu.rgba[h..h + 3].fill(rgb[s]);
+                    }
                     self.goruntu.rgba[h + 3] = 255;
                 }
             }
@@ -397,6 +428,53 @@ mod testler {
             "beyaz kalmalı, {}",
             b.goruntu.rgba[0]
         );
+    }
+
+    #[test]
+    fn asiri_buyuk_kare_tahsis_edilmez() {
+        let mut b = Birlestirici::default();
+        let kare = Kare {
+            sira: 1,
+            genislik: 16384,
+            yukseklik: 16384,
+            tam: true,
+            dosemeler: vec![],
+            yakalama_ms: 0,
+        };
+        assert!(b.uygula(&kare).is_err());
+        assert!(b.goruntu.rgba.is_empty());
+    }
+
+    #[test]
+    fn gri_tonlu_doseme_panik_etmez() {
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 90)
+            .encode(&[128u8; 64 * 64], 64, 64, ExtendedColorType::L8)
+            .unwrap();
+        let kare = Kare {
+            sira: 1,
+            genislik: 64,
+            yukseklik: 64,
+            tam: true,
+            dosemeler: vec![Doseme { x: 0, y: 0, gen: 64, yuk: 64, jpeg }],
+            yakalama_ms: 0,
+        };
+        let mut b = Birlestirici::default();
+        b.uygula(&kare).unwrap();
+        assert!((b.goruntu.rgba[0] as i32 - 128).abs() <= 4);
+        assert_eq!(b.goruntu.rgba[3], 255);
+    }
+
+    #[test]
+    fn cozunurluk_degisiminden_sonra_gelen_eski_kare_atilir() {
+        let mut k = Kodlayici::new(90);
+        let eski = k.kodla(&deneme_goruntu(64, 64, 0)).unwrap().unwrap();
+        let yeni = k.kodla(&deneme_goruntu(128, 64, 0)).unwrap().unwrap();
+        let mut b = Birlestirici::default();
+        b.uygula(&yeni).unwrap();
+        b.uygula(&eski).unwrap(); // geç geldi: tamponu bozmamalı
+        assert_eq!((b.goruntu.genislik, b.goruntu.yukseklik), (128, 64));
+        assert_eq!(b.goruntu.rgba.len(), 128 * 64 * 4);
     }
 
     #[test]
