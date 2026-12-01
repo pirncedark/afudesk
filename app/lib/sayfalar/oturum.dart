@@ -215,6 +215,10 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
         _terminalIlkKare = true;
         _terminalBekliyor = false;
       });
+      // Yatay masaüstü kareleri yalnız kısa süre elenir; terminal gerçekten yataysa takılmasın.
+      _terminalSaat = Timer(const Duration(seconds: 2), () {
+        _terminalIlkKare = false;
+      });
       if (widget.motor.dokunmatik) {
         SystemChrome.setPreferredOrientations(DeviceOrientation.values);
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
@@ -260,10 +264,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     return k;
   }
 
-  void _kareyiSerbestBirak({
-    bool temizleOnbellek = true,
-    bool yenile = false,
-  }) {
+  void _kareyiSerbestBirak({bool temizleOnbellek = true, bool yenile = false}) {
     _kareNesli++;
     if (temizleOnbellek) {
       _sonRgba = null;
@@ -308,6 +309,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
           // Eski görüntü bu karede hâlâ çizim katmanında olabilir: kare çizildikten sonra bırak.
           WidgetsBinding.instance.addPostFrameCallback((_) {
             eski?.dispose();
+            if (!mounted || _arkaPlanda || nesil != _kareNesli) return;
             widget.motor.kareCizildi();
           });
         },
@@ -342,7 +344,18 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
   }
 
   Future<void> _terminalGorselYapistir() async {
-    if (!_dosyaIzni || _aktarim != null) return;
+    if (!_dosyaIzni || _aktarim != null || _panoMesgul) return;
+    _panoMesgul = true;
+    try {
+      await _terminalGorselYapistirIc();
+    } finally {
+      _panoMesgul = false;
+    }
+  }
+
+  bool _panoMesgul = false;
+
+  Future<void> _terminalGorselYapistirIc() async {
     final veri = await Clipboard.getData(Clipboard.kTextPlain);
     // Önce metin varsa metin yapıştır.
     if (veri?.text?.isNotEmpty ?? false) {
@@ -355,13 +368,27 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     // Görsel varsa panodaki görseli dosya olarak gönder.
     final Uint8List? gorsel = await _panoGorselAl();
     if (gorsel == null || gorsel.isEmpty) return;
-    if (!mounted || !_terminal || !_kontrol || _yeniden != null) return;
+    if (!mounted ||
+        !_terminal ||
+        !_kontrol ||
+        _yeniden != null ||
+        !_dosyaIzni ||
+        _aktarim != null) {
+      return;
+    }
     final gecici = File(
       '${Directory.systemTemp.path}/afudesk_pano_${DateTime.now().millisecondsSinceEpoch}.png',
     );
     try {
       await gecici.writeAsBytes(gorsel);
-      if (!mounted || !_terminal || !_kontrol || _yeniden != null) return;
+      if (!mounted ||
+          !_terminal ||
+          !_kontrol ||
+          _yeniden != null ||
+          !_dosyaIzni ||
+          _aktarim != null) {
+        return;
+      }
       _gorselAktarimi = true;
       setState(() => _aktarim = _Aktarim(gecici.uri.pathSegments.last));
       await widget.motor.dosyaGonder(gecici.path);
@@ -380,9 +407,8 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
 
   Future<Uint8List?> _panoGorselAl() async {
     try {
-      final sonuc = await const MethodChannel(
-        'afudesk/pano',
-      ).invokeMethod<Uint8List>('gorselAl');
+      final sonuc = await const MethodChannel('afudesk/pano')
+          .invokeMethod<Uint8List>('gorselAl');
       return sonuc;
     } catch (_) {
       return null;
@@ -452,8 +478,14 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
               if (mounted) _terminalBilgi('Bağlantı açılamadı. Yeniden dokun.');
             }
           },
-          child: const Text(
-            "Telefon mikrofonu için PC'ye VB-CABLE kur. Kurmak için dokun.",
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: const Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                "Telefon mikrofonu için PC'ye VB-CABLE kur. Kurmak için dokun.",
+              ),
+            ),
           ),
         ),
       ),
@@ -539,7 +571,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
   }
 
   void _kolDurumuDegisti(OyunKoluDurumu durum) {
-    if (!_oyunKoluIzni || durum == _sonKol) return;
+    if (!_oyunKoluIzni) return;
     _bekleyenKol = durum;
     final kalan =
         const Duration(milliseconds: 4) -
@@ -847,6 +879,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
         ? '${a.ad} hazırlanıyor…'
         : '${a.ad} — %${(oran * 100).floor()} (${boyutMetni(a.gonderilen)} / ${boyutMetni(a.toplam)})';
     return CamKatman.yuzen(
+      bulaniksiz: true,
       kenarCubugu: true,
       ustKenar: true,
       child: SafeArea(
@@ -1077,6 +1110,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
       ),
     );
     return CamKatman.yuzen(
+      bulaniksiz: true,
       kenarCubugu: true,
       ustKenar: true,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -1348,6 +1382,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                           child: Listener(
                             behavior: HitTestBehavior.opaque,
                             child: CamKatman.yuzen(
+                              bulaniksiz: true,
                               dokunmaAnahtari: const Key('oturum_zoom_sifirla'),
                               onTap: () => setState(_zoom.sifirla),
                               padding: const EdgeInsets.symmetric(
@@ -1374,10 +1409,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
               left: 0,
               right: 0,
               bottom: 0,
-              child: SafeArea(
-                top: false,
-                child: _dokunmatikCubuk(),
-              ),
+              child: SafeArea(top: false, child: _dokunmatikCubuk()),
             ),
         ],
       ),
@@ -1571,7 +1603,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
         ctrlP: () => _terminalCtrlKisayol('p'),
         yapistir: _terminalYapistir,
         gorselGonder: _gonderebilir ? _gorselSec : null,
-        gorselYapistir: _terminalGorselYapistir,
+        gorselYapistir: _gonderebilir ? _terminalGorselYapistir : null,
         basKonus: (basili) {
           if (!_kontrol || _yeniden != null) return;
           _yaziSifirla();
@@ -1644,6 +1676,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
               Padding(
                 padding: const EdgeInsets.only(left: 8),
                 child: CamKatman.yuzen(
+                  bulaniksiz: true,
                   key: const Key('oturum_p2'),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
@@ -1768,6 +1801,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                   ? Tooltip(
                       message: izinMetni,
                       child: CamKatman.yuzen(
+                        bulaniksiz: true,
                         key: const Key('oturum_kontrol'),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
@@ -1777,6 +1811,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                       ),
                     )
                   : CamKatman.yuzen(
+                      bulaniksiz: true,
                       key: const Key('oturum_kontrol'),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,

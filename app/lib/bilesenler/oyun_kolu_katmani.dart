@@ -111,11 +111,7 @@ class _OyunKoluKatmaniState extends State<OyunKoluKatmani> {
               child: Stack(
                 children: [
                   Positioned(top: 0, left: 50, child: _tusDugmesi('up', '▲')),
-                  Positioned(
-                    left: 0,
-                    top: 50,
-                    child: _tusDugmesi('left', '◀'),
-                  ),
+                  Positioned(left: 0, top: 50, child: _tusDugmesi('left', '◀')),
                   Positioned(
                     right: 0,
                     top: 50,
@@ -194,6 +190,7 @@ class _BasiliTus extends StatelessWidget {
       onPointerUp: (_) => onChanged(name, false),
       onPointerCancel: (_) => onChanged(name, false),
       child: CamKatman.yuzen(
+        bulaniksiz: true,
         daire: true,
         secili: basili,
         genislik: size,
@@ -267,6 +264,7 @@ class _AnalogCubukState extends State<_AnalogCubuk> {
       setState(() {});
     },
     child: CamKatman.yuzen(
+      bulaniksiz: true,
       daire: true,
       genislik: 126,
       yukseklik: 126,
@@ -274,6 +272,7 @@ class _AnalogCubukState extends State<_AnalogCubuk> {
         child: Transform.translate(
           offset: Offset(_value.dx * 34, _value.dy * 34),
           child: CamKatman.yuzen(
+            bulaniksiz: true,
             daire: true,
             secili: _pointer != null,
             genislik: 52,

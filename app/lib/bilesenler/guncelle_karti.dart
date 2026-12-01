@@ -50,8 +50,9 @@ class _GuncelleKartiDurum extends State<GuncelleKarti>
     try {
       acik = await _otomatikDenetim();
     } catch (_) {}
+    if (!mounted) return;
     _ayarOkundu = true;
-    if (mounted && acik) _bak();
+    if (acik) _bak();
     // Sayaç güncelleme denetiminden bağımsızdır; yalnız "Sayaca katıl" kapatılınca durur.
     if (widget.servis == null && (Platform.isAndroid || Platform.isWindows)) {
       unawaited(() async {
