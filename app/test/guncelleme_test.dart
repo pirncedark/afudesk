@@ -220,6 +220,35 @@ void main() {
     expect(windowsKurulum, contains('UnauthorizedAccessException'));
     expect(windowsKurulum, contains('exit 3'));
   });
+  test('Windows kurucu launcher ile ayni guncelleme kilidini kullanir', () {
+    expect(windowsKurulum, contains(r"'Local\AfuDesk.Launcher.Update.'"));
+    expect(windowsKurulum, contains('System.Threading.Mutex'));
+    expect(windowsKurulum, contains('WaitOne(120000)'));
+    expect(windowsKurulum, contains('ReleaseMutex'));
+    // Kilit yedekleme-kurulum-geri yukleme boyunca (try/catch/finally) tutulur.
+    expect(
+      windowsKurulum.indexOf('WaitOne(120000)'),
+      lessThan(windowsKurulum.indexOf('New-Item -ItemType Directory -Path \$backup')),
+    );
+    expect(
+      windowsKurulum.indexOf('ReleaseMutex'),
+      greaterThan(windowsKurulum.indexOf('.afu-restore')),
+    );
+  });
+  test('Windows kurucu geri yuklemede dosya basina dener ve uygulamayi acar', () {
+    expect(windowsKurulum, contains(r'foreach ($b in (Get-ChildItem -LiteralPath $backup'));
+    expect(windowsKurulum, contains(r'$restoreFailed = $true'));
+    expect(windowsKurulum, contains('.afu-restore'));
+    expect(windowsKurulum, contains('--skip-startup-check'));
+  });
+  test('Windows kurucu uygulama acildiktan sonra gecici dizini temizler', () {
+    expect(windowsKurulum, contains(r"Get-Process -Name 'afudesk'"));
+    expect(
+      windowsKurulum,
+      contains(r'Remove-Item -LiteralPath $PSScriptRoot -Recurse -Force'),
+    );
+    expect(windowsKurulum, contains(r'if (-not $restoreFailed)'));
+  });
   test('Prepare gizli pencere argumanlarini kullanir', () {
     expect(windowsPrepareArgumanlari('kur.ps1'), [
       '-NoProfile',

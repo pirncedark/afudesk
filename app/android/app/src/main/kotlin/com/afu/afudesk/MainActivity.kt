@@ -302,6 +302,7 @@ class MainActivity : FlutterActivity() {
                         val apk = File(call.arguments as String).canonicalFile
                         require(apk.parentFile == File(cacheDir, "updates").canonicalFile && apk.name == "AfuDesk.apk" && apk.exists())
                         pendingApk = apk
+                        bekleyenApkKaydet(apk)
                         if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
                             startActivityForResult(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")), 804)
                         } else installUpdate(apk)
@@ -404,14 +405,48 @@ class MainActivity : FlutterActivity() {
         startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         pendingApk = null
+        bekleyenApkKaydet(null)
+    }
+
+    // Kurulum izni ekranındayken Activity yeniden oluşturulabilir; yol + SHA kalıcı saklanır.
+    private fun apkSha256(f: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { girdi ->
+            val tampon = ByteArray(8192)
+            while (true) {
+                val n = girdi.read(tampon)
+                if (n < 0) break
+                md.update(tampon, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun bekleyenApkKaydet(apk: File?) {
+        val duzenle = getSharedPreferences("afudesk_kurulum", MODE_PRIVATE).edit()
+        if (apk == null) duzenle.remove("apkYol").remove("apkSha")
+        else duzenle.putString("apkYol", apk.absolutePath).putString("apkSha", apkSha256(apk))
+        duzenle.apply()
+    }
+
+    private fun bekleyenApkOku(): File? {
+        val kayit = getSharedPreferences("afudesk_kurulum", MODE_PRIVATE)
+        val yol = kayit.getString("apkYol", null) ?: return null
+        val sha = kayit.getString("apkSha", null) ?: return null
+        return try {
+            val apk = File(yol).canonicalFile
+            if (apk.parentFile == File(cacheDir, "updates").canonicalFile && apk.name == "AfuDesk.apk" &&
+                apk.exists() && apkSha256(apk) == sha) apk else null
+        } catch (_: Exception) { null }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         googleHesap?.onActivityResult(requestCode, data)
         if (requestCode == 804) {
-            val apk = pendingApk
+            val apk = pendingApk ?: bekleyenApkOku()
             pendingApk = null
+            bekleyenApkKaydet(null)
             if (apk != null && Build.VERSION.SDK_INT >= 26 && packageManager.canRequestPackageInstalls()) {
                 try { installUpdate(apk) } catch (_: Exception) {
                     android.widget.Toast.makeText(this, "Güncelleme kurulamadı. Yeniden dene.", android.widget.Toast.LENGTH_LONG).show()

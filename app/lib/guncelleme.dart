@@ -246,11 +246,23 @@ if ($Prepare) {
     exit 1
   }
 }
+function Kilit-Adi {
+  $n = [IO.Path]::GetFullPath([string]$c.target).TrimEnd('\', '/').ToLowerInvariant()
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $hex = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($n))).Replace('-', '').Substring(0, 16)
+  'Local\AfuDesk.Launcher.Update.' + $hex
+}
 $updated = $false
+$installFailed = $false
+$restoreFailed = $false
+$gotLock = $false
 $launcherMoved = $false
 $launcherTarget = Join-Path $c.target 'AfuDeskLauncher.exe'
 $oldLauncher = $null
+$mutex = New-Object System.Threading.Mutex($false, (Kilit-Adi))
 try {
+  try { $gotLock = $mutex.WaitOne(120000) } catch [System.Threading.AbandonedMutexException] { $gotLock = $true }
+  if (-not $gotLock) { throw 'Guncelleme kilidi alinamadi' }
   $source = Paket-Kaynagi
   Wait-Process -Id $c.pid -Timeout 90 -ErrorAction SilentlyContinue
   if (Get-Process -Id $c.pid -ErrorAction SilentlyContinue) { throw 'Uygulama kapanmadı' }
@@ -282,6 +294,7 @@ try {
   }
   $updated = $true
 } catch {
+  $installFailed = $true
   foreach ($target in $created) {
     if (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue }
   }
@@ -289,18 +302,51 @@ try {
     Move-Item -LiteralPath $oldLauncher -Destination $launcherTarget -Force -ErrorAction SilentlyContinue
   }
   if (Test-Path -LiteralPath $backup) {
-    Get-ChildItem -LiteralPath $backup -Recurse -File | ForEach-Object {
-      $rel = $_.FullName.Substring($backup.Length + 1)
-      if ($launcherMoved -and ($rel -ieq 'AfuDeskLauncher.exe') -and (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) { return }
-      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $c.target $rel) -Force
+    $pending = Join-Path $c.target '.afu-restore'
+    foreach ($b in (Get-ChildItem -LiteralPath $backup -Recurse -File)) {
+      $rel = $b.FullName.Substring($backup.Length + 1)
+      if ($launcherMoved -and ($rel -ieq 'AfuDeskLauncher.exe') -and (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) { continue }
+      $restored = $false
+      for ($i = 0; $i -lt 5 -and -not $restored; $i++) {
+        try {
+          Copy-Item -LiteralPath $b.FullName -Destination (Join-Path $c.target $rel) -Force -ErrorAction Stop
+          $restored = $true
+        } catch { Start-Sleep -Milliseconds 300 }
+      }
+      if (-not $restored) {
+        $restoreFailed = $true
+        try {
+          $keep = Join-Path $pending $rel
+          New-Item -ItemType Directory -Path (Split-Path $keep) -Force | Out-Null
+          Copy-Item -LiteralPath $b.FullName -Destination $keep -Force -ErrorAction Stop
+        } catch { }
+      }
     }
   }
+} finally {
+  if ($gotLock) { try { $mutex.ReleaseMutex() } catch { } }
+  $mutex.Dispose()
+}
+if ($installFailed) {
   Add-Type -AssemblyName System.Windows.Forms
   [System.Windows.Forms.MessageBox]::Show('Güncelleme kurulamadı. AfuDesk açılınca yeniden dene.', 'AfuDesk') | Out-Null
 }
-if ($updated -and (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) {
+if (($updated -or $restoreFailed) -and (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) {
   Start-Process -FilePath $launcherTarget -ArgumentList '--skip-startup-check' -WorkingDirectory $c.target
 } else {
   Start-Process -FilePath $c.exe -WorkingDirectory $c.target
+}
+# Yeni (ya da geri yüklenen) uygulama gerçekten açıldıysa geçici zip, paket ve yedeği temizle.
+if (-not $restoreFailed) {
+  $until = (Get-Date).AddSeconds(30)
+  while ((Get-Date) -lt $until) {
+    $up = Get-Process -Name 'afudesk' -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $c.exe }
+    if ($up) {
+      Start-Sleep -Seconds 2
+      Remove-Item -LiteralPath $PSScriptRoot -Recurse -Force -ErrorAction SilentlyContinue
+      break
+    }
+    Start-Sleep -Milliseconds 500
+  }
 }
 ''';
