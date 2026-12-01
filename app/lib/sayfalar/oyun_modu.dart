@@ -64,6 +64,9 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
   final _form = GlobalKey<FormState>();
   bool _gorunur = true;
   Stream<int?>? _rtt;
+  // Ölçüm oturumu: dispose yalnız kendi başlattığı ölçümü durdurur.
+  static int _olcumSayaci = 0;
+  int _olcumOturumu = 0;
 
   Future<String?> _oku(String a) => (widget.ayarOku ?? yerelAyarOku)(a);
   Future<void> _yaz(String a, String d) => (widget.ayarYaz ?? yerelAyarYaz)(a, d);
@@ -80,13 +83,15 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
   Future<void> _olcumuBaslat() async {
     try {
       _gorunur = await _oku('oyunOlcumGorunur') != '0';
-      if (mounted) setState(() {});
     } catch (_) {
       // Ayar okunamazsa gösterge açık kalır.
     }
+    if (!mounted) return;
+    setState(() {});
     if (widget.olcum != null) {
       _rtt = widget.olcum!.asBroadcastStream();
     } else if (_windows) {
+      _olcumOturumu = ++_olcumSayaci;
       _rtt = oyun
           .oyunOlcum(hedef: widget.hedef)
           .map<int?>((o) => o.rttMs)
@@ -214,7 +219,7 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    if (widget.olcum == null && _windows) {
+    if (widget.olcum == null && _windows && _olcumOturumu == _olcumSayaci) {
       oyun.oyunOlcumDurdur().catchError((_) {});
     }
     _en.dispose();

@@ -94,12 +94,13 @@ if ($service) { $running = $service.State -eq 'Running' }
         loop {
             match cocuk.try_wait() {
                 Ok(Some(durum)) => {
-                    if durum.success() {
-                        bilgi = al
-                            .recv_timeout(son.saturating_duration_since(Instant::now()))
-                            .map_err(|_| SURE_HATASI)?
-                            .unwrap_or_default();
+                    if !durum.success() {
+                        return Err(SURE_HATASI.into());
                     }
+                    bilgi = al
+                        .recv_timeout(son.saturating_duration_since(Instant::now()))
+                        .map_err(|_| SURE_HATASI)?
+                        .ok_or(SURE_HATASI)?;
                     break;
                 }
                 Ok(None) if Instant::now() < son => {

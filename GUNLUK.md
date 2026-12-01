@@ -13,3 +13,4 @@
 2026-12-01 · Windows başlık çubuğu Glory Glass sarı-siyah (DWM) · derleme geçti, görsel test yok (feature/game-mode, push yok)
 2026-12-01 · AfuDesk Oyun Modu: gercek RTT olcumu (TCP 47989) + Ctrl+F gosterge + Moonlight performans katmani · commit feature/game-mode
 2026-12-01 · AfuDesk Sunshine sayfasına servis durmuşken 'Sunshine'ı başlat' düğmesi (UAC runas sc start) · commit feature/game-mode (push yok)
+2026-12-01 · AfuDesk 1.10.25 tarama bulguları (1-10) düzeltildi · feature/game-mode commit, push yok

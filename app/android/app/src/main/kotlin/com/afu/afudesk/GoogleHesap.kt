@@ -138,8 +138,10 @@ class GoogleHesap(private val activity: FlutterActivity) {
                 else -> result.notImplemented()
             }
         } catch (e: Exception) {
-            pending = null
-            fail(result, e)
+            // Bekleyen giriş sonucu askıda kalmasın; bu çağrının sonucu zaten aktifse iki kez yanıtlama.
+            val ayniSonuc = result === pending?.result || result === inFlightResult
+            cancelActive("G9")
+            if (!ayniSonuc) fail(result, e)
         }
     }
 

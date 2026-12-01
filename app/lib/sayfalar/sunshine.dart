@@ -58,6 +58,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
   }
 
   Future<void> _yenile() async {
+    if (!mounted) return;
     setState(() {
       _mesgul = true;
       _hata = null;
@@ -90,9 +91,17 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
           ? 'Başlatma iptal edildi.'
           : 'Sunshine başlatılamadı.';
     }
-    if (mounted) setState(() => _baslatiyor = false);
-    await _yenile();
-    if (mounted && hata != null) setState(() => _hata = hata);
+    if (!mounted) return;
+    setState(() => _baslatiyor = false);
+    // `sc start` servis START_PENDING iken dönebilir; çalışana dek en fazla 5 kez yenile.
+    for (var i = 0; i < 5; i++) {
+      await _yenile();
+      if (!mounted) return;
+      if (hata != null || _bilgi?.servisCalisiyor == true) break;
+      await Future<void>.delayed(const Duration(seconds: 1));
+      if (!mounted) return;
+    }
+    if (hata != null) setState(() => _hata = hata);
   }
 
   Future<void> _eslestir() async {
@@ -234,7 +243,11 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
                         ),
                       ],
                     )),
-                  if (!bilgi.sunshineYerel) ...[
+                  if (!bilgi.sunshineYerel && bilgi.yonetimPortu == null)
+                    const Text(
+                      'Sunshine ayar dosyası bulunamadı, Sunshine’ı bir kez açıp yeniden denetle.',
+                    )
+                  else if (!bilgi.sunshineYerel) ...[
                     const Text(
                       'Eşleştirmek için Sunshine ayarlarında yönetim erişimini yalnız bu bilgisayarla sınırla.',
                     ),

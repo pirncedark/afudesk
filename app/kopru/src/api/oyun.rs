@@ -2,7 +2,7 @@ use super::{afudesk, google};
 use crate::frb_generated::StreamSink;
 use afudesk_core::oyun::{moonlight, olcum, sunshine, Codec, Cozunurluk, OyunAyar, OyunHata};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 #[derive(Clone)]
@@ -33,12 +33,21 @@ pub fn oyun_durum() -> anyhow::Result<OyunBilgi> {
     })
 }
 
+fn link_local_mi(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(a) => a.is_link_local(),
+        std::net::IpAddr::V6(a) => a.segments()[0] & 0xffc0 == 0xfe80,
+    }
+}
+
 fn akis_adresi(adresler: &[String]) -> Option<String> {
     adresler
         .iter()
         .filter_map(|a| a.parse::<SocketAddr>().ok())
         .map(|a| a.ip())
-        .filter(|ip| !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast())
+        .filter(|ip| {
+            !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() && !link_local_mi(ip)
+        })
         .min_by_key(|ip| (afudesk_core::ag::genel_mi(*ip), ip.is_ipv6()))
         .map(|ip| ip.to_string())
 }
@@ -64,7 +73,19 @@ fn hedef_adresi(kimlik: &str) -> Option<String> {
     })
 }
 
+static MOONLIGHT_ACIK: AtomicBool = AtomicBool::new(false);
+
+/// Ikinci bir Moonlight baslatilmasin diye tek seferlik kilit.
+fn kilitle(bayrak: &AtomicBool) -> bool {
+    bayrak
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+}
+
 fn baslat(argumanlar: &[String]) -> Option<String> {
+    if !kilitle(&MOONLIGHT_ACIK) {
+        return Some("Moonlight zaten açık.".into());
+    }
     let sonuc = (|| {
         let ikili =
             moonlight::moonlight_bul().map_err(|_| "Moonlight bulunamadı, kurmak için dokun.")?;
@@ -73,7 +94,11 @@ fn baslat(argumanlar: &[String]) -> Option<String> {
         let mut cocuk = komut
             .spawn()
             .map_err(|_| "Moonlight açılamadı, kurulumu kontrol et.")?;
-        let bekleme = afudesk::rt().spawn_blocking(move || cocuk.wait());
+        let bekleme = afudesk::rt().spawn_blocking(move || {
+            let durum = cocuk.wait();
+            MOONLIGHT_ACIK.store(false, Ordering::SeqCst);
+            durum
+        });
         afudesk::rt().block_on(async {
             match tokio::time::timeout(std::time::Duration::from_secs(10), bekleme).await {
                 Ok(Ok(Ok(durum))) if durum.success() => Ok(()),
@@ -83,6 +108,9 @@ fn baslat(argumanlar: &[String]) -> Option<String> {
         })?;
         Ok::<(), &str>(())
     })();
+    if sonuc.is_err() {
+        MOONLIGHT_ACIK.store(false, Ordering::SeqCst);
+    }
     sonuc.err().map(str::to_owned)
 }
 
@@ -149,17 +177,30 @@ static OLCUM_NO: AtomicU64 = AtomicU64::new(0);
 /// Sunshine host portuna TCP baglanti suresini 2 sn'de bir olcer ve akitir.
 pub fn oyun_olcum(hedef: String, olaylar: StreamSink<OyunOlcum>) {
     let no = OLCUM_NO.fetch_add(1, Ordering::SeqCst) + 1;
-    let Some(adres) = hedef_adresi(&hedef).and_then(|a| a.parse().ok()) else {
-        return;
-    };
     afudesk::rt().spawn(async move {
         while OLCUM_NO.load(Ordering::SeqCst) == no {
-            let hedef = SocketAddr::new(adres, olcum::SUNSHINE_PORT);
-            let rtt_ms = olcum::tcp_rtt_ms(hedef, Duration::from_secs(1)).await;
-            if olaylar.add(OyunOlcum { rtt_ms }).is_err() {
-                break;
+            let cozulen = hedef.clone();
+            let adres = tokio::task::spawn_blocking(move || hedef_adresi(&cozulen))
+                .await
+                .ok()
+                .flatten()
+                .and_then(|a| a.parse().ok());
+            let Some(adres) = adres else {
+                // Hedef cozulemedi: "olculemedi" bildir, 5 sn sonra tekrar coz.
+                if olaylar.add(OyunOlcum { rtt_ms: None }).is_err() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            };
+            while OLCUM_NO.load(Ordering::SeqCst) == no {
+                let hedef = SocketAddr::new(adres, olcum::SUNSHINE_PORT);
+                let rtt_ms = olcum::tcp_rtt_ms(hedef, Duration::from_secs(1)).await;
+                if olaylar.add(OyunOlcum { rtt_ms }).is_err() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
 }
@@ -196,5 +237,22 @@ mod tests {
         ]
         .map(String::from);
         assert_eq!(akis_adresi(&adresler).as_deref(), Some("192.168.1.24"));
+    }
+
+    #[test]
+    fn akis_adresi_link_local_adresleri_eler() {
+        let adresler = ["169.254.3.4:1", "[fe80::1]:1", "10.0.0.5:1"].map(String::from);
+        assert_eq!(akis_adresi(&adresler).as_deref(), Some("10.0.0.5"));
+        let yalniz = ["169.254.3.4:1", "[fe80::1]:1"].map(String::from);
+        assert_eq!(akis_adresi(&yalniz), None);
+    }
+
+    #[test]
+    fn moonlight_kilidi_ikinci_baslatmayi_engeller() {
+        let bayrak = AtomicBool::new(false);
+        assert!(kilitle(&bayrak));
+        assert!(!kilitle(&bayrak));
+        bayrak.store(false, Ordering::SeqCst);
+        assert!(kilitle(&bayrak));
     }
 }
