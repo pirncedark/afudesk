@@ -119,7 +119,9 @@ pub fn oku(
                 if durum.is_some() {
                     let _ = olay.send(());
                 }
-                if let Some(k) = durum.clone() {
+                // Fiziksel kol çıkarıldıysa host'ta tuş basılı kalmasın: nötr durum gönder.
+                let gonderilecek = durum.clone().or_else(|| son.as_ref().map(|_| notr_durum(sira)));
+                if let Some(k) = gonderilecek {
                     if tx.blocking_send(Girdi::Kol(k)).is_err() {
                         return;
                     }
@@ -133,9 +135,29 @@ pub fn oku(
     }
 }
 
+/// Hiçbir düğmeye basılmamış, eksenler ortada kol durumu.
+fn notr_durum(sira: u32) -> KolDurumu {
+    KolDurumu {
+        slot: 0,
+        sira,
+        dugmeler: 0,
+        sol_x: 0,
+        sol_y: 0,
+        sag_x: 0,
+        sag_y: 0,
+        sol_tetik: 0,
+        sag_tetik: 0,
+    }
+}
+
 #[cfg(test)]
 mod testler {
     use super::*;
+    #[test]
+    fn notr_durum_hicbir_dugme_basili_degil() {
+        let d = notr_durum(7);
+        assert_eq!((d.sira, d.dugmeler, d.sol_x, d.sag_tetik), (7, 0, 0, 0));
+    }
     #[test]
     fn eksen_ve_tetik_sinir_eslemesi() {
         assert_eq!(eksen(-1.0), -32767);

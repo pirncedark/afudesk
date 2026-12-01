@@ -354,6 +354,26 @@ async fn al_ic(
     tamamla(&yarim, &ad, &alici.klasor, &gorsel_klasoru()).await
 }
 
+/// Hedef adı atomik ayırır: boş dosya `create_new` ile oluşturulur; eşzamanlı başka
+/// bir aktarım aynı adı almışsa sonraki numarayla denenir. Sonraki rename/copy bu
+/// yer tutucunun üzerine yazar.
+async fn hedef_ayir(klasor: &Path, ad: &str) -> std::io::Result<(String, PathBuf)> {
+    loop {
+        let aday = cakismasiz_ad(ad, |a| klasor.join(a).exists());
+        let yol = klasor.join(&aday);
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&yol)
+            .await
+        {
+            Ok(_) => return Ok((aday, yol)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Yalnız izin kontrolü ve SHA-256 doğrulaması tamamlandıktan sonra çağrılır.
 async fn tamamla(
     yarim: &Path,
@@ -371,8 +391,7 @@ async fn tamamla(
         normal
     };
     tokio::fs::create_dir_all(klasor).await?;
-    let son_ad = cakismasiz_ad(ad, |a| klasor.join(a).exists());
-    let hedef = klasor.join(&son_ad);
+    let (son_ad, hedef) = hedef_ayir(klasor, ad).await?;
     if let Err(e) = tokio::fs::rename(yarim, &hedef).await {
         // İndirilenler ile yönlendirilmiş Masaüstü farklı diskte olabilir.
         if e.kind() != std::io::ErrorKind::CrossesDevices && e.raw_os_error() != Some(17) {
@@ -591,6 +610,17 @@ mod testler {
         std::fs::create_dir_all(&k).unwrap();
         std::fs::write(k.join("a.txt"), b"1").unwrap();
         assert_eq!(cakismasiz_ad("a.txt", |a| k.join(a).exists()), "a (1).txt");
+        std::fs::remove_dir_all(&k).unwrap();
+    }
+
+    #[tokio::test]
+    async fn eszamanli_hedef_ayirma_ayri_ad_verir() {
+        let k = std::env::temp_dir().join(format!("afudesk_ayir_{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&k).unwrap();
+        let (a, b) = tokio::join!(hedef_ayir(&k, "x.txt"), hedef_ayir(&k, "x.txt"));
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_ne!(a.0, b.0);
+        assert!(a.1.exists() && b.1.exists());
         std::fs::remove_dir_all(&k).unwrap();
     }
 

@@ -17,7 +17,7 @@ use iroh::{Endpoint, EndpointId};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     time::Duration,
@@ -61,6 +61,11 @@ fn terminal_erisimi(kontrol: bool, destek: bool) -> Result<()> {
     Ok(())
 }
 
+/// Bu kadar ardışık yakalama hatasında yakalayıcı yeniden oluşturulur.
+const YAKALAMA_HATA_ESIGI: u32 = 30;
+/// Yeniden oluşturulan yakalayıcı da sürekli hata verirse bu kadar denemeden sonra vazgeçilir.
+const YAKALAYICI_YENIDEN_DENEME: u32 = 3;
+
 #[derive(Default)]
 struct TerminalYayini {
     oturum: Option<crate::terminal::TerminalOturumu>,
@@ -68,6 +73,9 @@ struct TerminalYayini {
     alan: Option<crate::terminal::Alan>,
     ekran: (u32, u32),
     nesil: u64,
+    /// Terminal modu seçili: oturum açılamasa/hata verip düşse bile açıkça masaüstüne
+    /// dönülene kadar yayın duraklar (masaüstü terminal karesi diye yayınlanmaz).
+    secili: bool,
 }
 
 /// Yakalama iş parçacığı Arc'ı tutsa da oturum biter bitmez geri yükle.
@@ -162,6 +170,8 @@ pub struct Host {
     kod_acik: Arc<AtomicBool>,
     /// "Bağlantı ver" kapanınca bekleyen kodu hemen geçersiz kılmak için.
     kod_kapandi: Arc<tokio::sync::Notify>,
+    /// Her kapanışta artar: hızlı kapat-aç yarışında eski davet bileti geçersiz kalır.
+    kod_nesil: Arc<AtomicU64>,
     kimlik: EndpointId,
     endpoint: Endpoint,
     #[cfg(windows)]
@@ -197,6 +207,7 @@ impl Host {
         self.kod_acik.store(acik, Ordering::SeqCst);
         if !acik {
             // Komut kanalı kullanılmaz: açık oturumu ya da bekleyen onayı kesmemeli.
+            self.kod_nesil.fetch_add(1, Ordering::SeqCst);
             self.kod_kapandi.notify_one();
         }
     }
@@ -274,6 +285,7 @@ async fn baslat_geri_yuklemeyle(
     let relaylar = relaylar.unwrap_or_default();
     let kod_acik = Arc::new(AtomicBool::new(ayar.kod_acik));
     let kod_kapandi = Arc::new(tokio::sync::Notify::new());
+    let kod_nesil = Arc::new(AtomicU64::new(0));
     let kimlik = ep.id();
     let endpoint = ep.clone();
     tokio::spawn(calis(
@@ -287,6 +299,7 @@ async fn baslat_geri_yuklemeyle(
         durdur_rx,
         kod_acik.clone(),
         kod_kapandi.clone(),
+        kod_nesil.clone(),
     ));
     Ok(Host {
         olaylar,
@@ -294,6 +307,7 @@ async fn baslat_geri_yuklemeyle(
         durdur: Some(durdur_tx),
         kod_acik,
         kod_kapandi,
+        kod_nesil,
         kimlik,
         endpoint,
         #[cfg(windows)]
@@ -666,6 +680,7 @@ async fn calis(
     mut durdur: oneshot::Receiver<()>,
     kod_acik: Arc<AtomicBool>,
     kod_kapandi: Arc<tokio::sync::Notify>,
+    kod_nesil: Arc<AtomicU64>,
 ) {
     let relay_ulasildi =
         kurulum != Kurulum::YalnizYerel && ag::cevrimici(&ep, CEVRIMICI_BEKLE).await;
@@ -739,6 +754,7 @@ async fn calis(
                 .await;
             break;
         }
+        let bilet_nesli = kod_nesil.load(Ordering::SeqCst);
         let bilet = kod::yeni_bilet();
         let kayit = ayar.veri_klasoru.clone().map(|veri| KayitVerisi {
             veri,
@@ -787,8 +803,8 @@ async fn calis(
                 _ = &mut durdur => break 'kod,
                 _ = tokio::time::sleep_until(bitis) => continue 'kod, // süre doldu: yeni kod
                 _ = kod_kapandi.notified() => {
-                    if kod_acik.load(Ordering::SeqCst) {
-                        continue;
+                    if kod_nesil.load(Ordering::SeqCst) == bilet_nesli {
+                        continue; // bu koddan önceki kapanışın artık izi
                     }
                     continue 'kod; // eski kod artık kabul edilmez
                 }
@@ -799,6 +815,9 @@ async fn calis(
             else {
                 continue;
             };
+            if kod_nesil.load(Ordering::SeqCst) != bilet_nesli {
+                continue 'kod; // kod ekranı kapanıp açıldı: eski bilet geçersiz
+            }
             match oturum(
                 &ag::kimlik_metni(ep.id()),
                 &baglanti,
@@ -1044,6 +1063,7 @@ async fn oturum(
     let _terminal_koruma = TerminalKoruma(terminal.clone());
     let terminal2 = terminal.clone();
     let (terminal_hata_tx, mut terminal_hata_rx) = mpsc::channel::<u64>(1);
+    let (yakalama_hata_tx, mut yakalama_hata_rx) = mpsc::channel::<()>(1);
     let (nesil_tx, mut nesil_rx) = tokio::sync::watch::channel(0u64);
     let (kare_tx, mut kare_rx) = mpsc::channel(2);
     let ayar = Arc::new(YayinAyari {
@@ -1078,6 +1098,8 @@ async fn oturum(
         let mut kodlayici = Kodlayici::new(70);
         let mut son_nesil = 0;
         let mut g = Some((ilk, ilk_yakalama_ms));
+        let mut ardisik_hata = 0u32;
+        let mut yeniden_kurulan = 0u32;
         while !dur2.load(std::sync::atomic::Ordering::Relaxed) {
             let t0 = std::time::Instant::now();
             let fps = ayar2.fps.load(std::sync::atomic::Ordering::Relaxed).max(1) as u64;
@@ -1089,8 +1111,27 @@ async fn oturum(
             let (goruntu, yakalama_ms) = match g.take() {
                 Some(x) => x,
                 None => match yakalayici.yakala_zamanli() {
-                    Ok((x, yakalama_ms)) => (x, yakalama_ms),
+                    Ok((x, yakalama_ms)) => {
+                        ardisik_hata = 0;
+                        yeniden_kurulan = 0;
+                        (x, yakalama_ms)
+                    }
                     Err(_) => {
+                        ardisik_hata += 1;
+                        if ardisik_hata >= YAKALAMA_HATA_ESIGI {
+                            // Sürekli hata: yakalayıcıyı yeniden oluştur; olmazsa izleyiciye bildir.
+                            ardisik_hata = 0;
+                            yeniden_kurulan += 1;
+                            match fab2.yakalayici() {
+                                Ok(y) if yeniden_kurulan <= YAKALAYICI_YENIDEN_DENEME => {
+                                    yakalayici = y;
+                                }
+                                _ => {
+                                    let _ = yakalama_hata_tx.try_send(());
+                                    return;
+                                }
+                            }
+                        }
                         std::thread::sleep(aralik);
                         continue;
                     }
@@ -1116,6 +1157,9 @@ async fn oturum(
                             None
                         }
                     }
+                } else if t.secili {
+                    t.alan = None;
+                    None
                 } else {
                     t.alan = None;
                     Some((goruntu, nesil))
@@ -1151,6 +1195,26 @@ async fn oturum(
             reddet(&mut w, c, "Ekran yakalanamıyor.").await;
             return Oturum::Bitti("Ekran yakalanamadı.".into());
         }
+    };
+    // Girdi enjektörü Kabul'den ÖNCE hazırlanır: kurulamazsa kontrol izni kabul yanıtında
+    // kapalı gider (izleyici görür) ve host'a uyarı düşer; hata yutulmaz.
+    let mut izinler = izinler;
+    let mut enjektor = if izinler.kontrol {
+        match fabrika.enjektor() {
+            Ok(e) => Some(e),
+            Err(e) => {
+                log::warn!("Girdi enjektörü kurulamadı: {e}");
+                izinler.kontrol = false;
+                let _ = olay
+                    .send(HostOlay::Uyari(format!(
+                        "Uzaktan kontrol başlatılamadı, yalnız izleme: {e}"
+                    )))
+                    .await;
+                None
+            }
+        }
+    } else {
+        None
     };
     // Jeton Kabul'den ÖNCE gider: izleyici Kabul'ü gördüğünde geri dönüş jetonu hazırdır
     // (hemen ardından kopan bağlantı da devam edebilir).
@@ -1300,11 +1364,6 @@ async fn oturum(
             }
         }
     });
-    let mut enjektor = if izinler.kontrol {
-        fabrika.enjektor().ok()
-    } else {
-        None
-    };
     // Pano yalnız izin verildiyse açılır; izin yoksa hiçbir yönde metin geçmez.
     let mut pano = if izinler.pano {
         fabrika
@@ -1368,17 +1427,35 @@ async fn oturum(
     let mut yol_olcum = tokio::time::interval(Duration::from_secs(1));
     let mut son_yol = (String::new(), String::new());
     let mut google_denetim = tokio::time::interval(Duration::from_secs(30));
+    let mut google_denetimde = false;
+    let (google_tx, mut google_rx) =
+        mpsc::channel::<Option<(&'static [u8], &'static str)>>(1);
     let sonuc = loop {
         tokio::select! {
             _ = &mut *durdur => { c.close(0u32.into(), b"durdu"); break Oturum::Durdur; }
-            _ = google_denetim.tick(), if google_kanit.is_some() => {
-                let sonuc = match crate::google_baglanti::bul(yerel_kimlik) {
-                    Some(g) => tokio::time::timeout(Duration::from_secs(30),
-                        g.yetki(google_kanit.as_ref().expect("google proof"), &ag::kimlik_metni(c.remote_id()))).await,
-                    None => { c.close(0u32.into(),b"google signout"); break Oturum::Bitti("Hesaptan çıkıldı.".into()); }
-                };
-                if !matches!(sonuc,Ok(Ok((crate::google::Karar::Kabul,_)))) {
-                    c.close(0u32.into(),b"google revoked"); break Oturum::Bitti("Cihaz erişimi sona erdi, yeniden giriş yap.".into());
+            _ = google_denetim.tick(), if google_kanit.is_some() && !google_denetimde => {
+                // Yetki sorgusu (en çok 30 sn) oturum döngüsünü bekletmesin: ayrı görevde yürür.
+                google_denetimde = true;
+                let kanit = google_kanit.clone().expect("google proof");
+                let uzak = ag::kimlik_metni(c.remote_id());
+                let yerel = yerel_kimlik.to_owned();
+                let tx = google_tx.clone();
+                tokio::spawn(async move {
+                    let sebep: Option<(&'static [u8], &'static str)> = match crate::google_baglanti::bul(&yerel) {
+                        Some(g) => match tokio::time::timeout(Duration::from_secs(30), g.yetki(&kanit, &uzak)).await {
+                            Ok(Ok((crate::google::Karar::Kabul, _))) => None,
+                            _ => Some((b"google revoked", "Cihaz erişimi sona erdi, yeniden giriş yap.")),
+                        },
+                        None => Some((b"google signout", "Hesaptan çıkıldı.")),
+                    };
+                    let _ = tx.send(sebep).await;
+                });
+            },
+            Some(sebep) = google_rx.recv() => {
+                google_denetimde = false;
+                if let Some((kod, mesaj)) = sebep {
+                    c.close(0u32.into(), kod);
+                    break Oturum::Bitti(mesaj.into());
                 }
             },
             k = komut.recv() => match k {
@@ -1416,6 +1493,7 @@ async fn oturum(
                                 };
                                 let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
                                 t.oturum.take();
+                                t.secili = true;
                                 t.alan = None;
                                 t.nesil += 1;
                                 nesil_tx.send_replace(t.nesil);
@@ -1426,6 +1504,7 @@ async fn oturum(
                     } else {
                         let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
                         t.oturum.take();
+                        t.secili = false;
                         t.alan = None;
                         t.nesil += 1;
                         nesil_tx.send_replace(t.nesil);
@@ -1516,6 +1595,10 @@ async fn oturum(
                 None => break kopus("İzleyici bağlantıyı kapattı."),
                 Some(_) => {}
             },
+            Some(()) = yakalama_hata_rx.recv() => {
+                let _ = protokol::yaz(&mut w, &Kontrol::Kapat("Ekran yakalanamıyor.".into())).await;
+                break Oturum::Bitti("Ekran yakalanamıyor.".into());
+            }
             Some(hatali_nesil) = terminal_hata_rx.recv() => {
                 {
                     let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
@@ -1570,7 +1653,8 @@ async fn oturum(
             },
             d = c.read_datagram() => match d {
                 Ok(b) => if let Ok(k) = bincode::deserialize::<protokol::KolDurumu>(&b) {
-                    if sanal_kol.is_some() && sira_yeni(kol_siralari.get(&k.slot).copied(), k.sira) {
+                    // Güvenilir akıştaki kol girdisiyle aynı denetim: terminal modunda kol yok sayılır.
+                    if !terminal_secili && sanal_kol.is_some() && sira_yeni(kol_siralari.get(&k.slot).copied(), k.sira) {
                         kol_siralari.insert(k.slot, k.sira);
                         let surucu_hatasi = sanal_kol.as_mut().is_some_and(|s| s.guncelle(&k).is_err());
                         if surucu_hatasi {
