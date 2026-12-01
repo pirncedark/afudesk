@@ -150,9 +150,10 @@ jobs:
           AFUDESK_GOOGLE_WEB_CLIENT_ID: ${{ vars.AFUDESK_GOOGLE_WEB_CLIENT_ID }}
           AFUDESK_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.AFUDESK_GOOGLE_DESKTOP_CLIENT_ID }}
           AFUDESK_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.AFUDESK_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          AFUDESK_GOOGLE_ANDROID_CLIENT_ID: ${{ vars.AFUDESK_GOOGLE_ANDROID_CLIENT_ID }}
         run: |
           flutter pub get
-          flutter build windows --release --dart-define=AFUDESK_GOOGLE_DESKTOP_CLIENT_ID=${{ vars.AFUDESK_GOOGLE_DESKTOP_CLIENT_ID }} --dart-define=AFUDESK_GOOGLE_DESKTOP_CLIENT_SECRET=${{ secrets.AFUDESK_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          flutter build windows --release --dart-define=AFUDESK_GOOGLE_DESKTOP_CLIENT_ID=${{ vars.AFUDESK_GOOGLE_DESKTOP_CLIENT_ID }} --dart-define=AFUDESK_GOOGLE_DESKTOP_CLIENT_SECRET=${{ secrets.AFUDESK_GOOGLE_DESKTOP_CLIENT_SECRET }} --dart-define=AFUDESK_GOOGLE_ANDROID_CLIENT_ID=${{ vars.AFUDESK_GOOGLE_ANDROID_CLIENT_ID }}
       - name: Windows launcher testleri
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launcher_test.ps1

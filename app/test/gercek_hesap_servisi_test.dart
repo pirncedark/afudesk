@@ -61,6 +61,36 @@ void main() {
     expect(islemler, ['baslat', 'tamamla', 'liste']);
   });
 
+  test('Android sessiz yenileme gerekirse liste bir kez yenilenip tekrarlanır', () async {
+    final ops = <String>[];
+    var listeDenemesi = 0;
+    final s = GercekHesapServisi(
+      islem: (op, data) async {
+        ops.add(op);
+        switch (op) {
+          case 'baslat' || 'androidYenile':
+            return '{"nonce":"n"}';
+          case 'tamamla':
+            return '{"ad":"Google hesabın"}';
+          case 'liste':
+            if (listeDenemesi++ == 0) throw StateError('android_sessiz');
+            return '[{"id":"ev","ad":"Ev","cevrimici":true}]';
+          default:
+            return '{}';
+        }
+      },
+      googleBaglan: (_) => const Stream.empty(),
+      kes: () async {},
+      hostOlaylari: const Stream.empty(),
+      platformGirisi: (nonce, {bool sessiz = false}) async => {'idToken': 'x'},
+      tarayiciAc: (_) async => true,
+    );
+    addTearDown(s.dispose);
+    await s.girisYap();
+    expect((await s.bilgisayarlarim()).single.ad, 'Ev');
+    expect(ops, ['baslat', 'tamamla', 'liste', 'androidYenile', 'tamamla', 'liste']);
+  });
+
   test('gelen bağlantı şeridi gerçek kopma olayına kadar kalır', () async {
     host.add(const HostOlay('baglandi', ad: 'Telefon'));
     expect(servis.baglantilar.single.ad, 'Telefon');

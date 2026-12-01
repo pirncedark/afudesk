@@ -54,36 +54,100 @@ fn lan_sirasi(ip: std::net::IpAddr) -> u8 {
     }
 }
 
-fn akis_adresi(adresler: &[String]) -> Option<String> {
-    adresler
+/// Uygun adaylar, LAN onceligine gore sirali (gercek LAN once).
+fn aday_adresler(adresler: &[String]) -> Vec<std::net::IpAddr> {
+    let mut adaylar: Vec<_> = adresler
         .iter()
         .filter_map(|a| a.parse::<SocketAddr>().ok())
         .map(|a| a.ip())
         .filter(|ip| {
             !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() && !link_local_mi(ip)
         })
-        .min_by_key(|ip| (afudesk_core::ag::genel_mi(*ip), lan_sirasi(*ip), ip.is_ipv6()))
-        .map(|ip| ip.to_string())
+        .collect();
+    adaylar.sort_by_key(|ip| (afudesk_core::ag::genel_mi(*ip), lan_sirasi(*ip), ip.is_ipv6()));
+    adaylar.dedup();
+    adaylar
+}
+
+fn akis_adresi(adresler: &[String]) -> Option<String> {
+    aday_adresler(adresler).first().map(|ip| ip.to_string())
+}
+
+/// Adaylari verilen portta kisa sureyle paralel yoklar; ilk yanit vereni dondurur.
+async fn ilk_yanit_veren(adaylar: Vec<std::net::IpAddr>, port: u16) -> Option<std::net::IpAddr> {
+    let mut yoklamalar = tokio::task::JoinSet::new();
+    for ip in adaylar {
+        yoklamalar.spawn(async move {
+            olcum::tcp_rtt_ms(SocketAddr::new(ip, port), Duration::from_millis(300))
+                .await
+                .map(|_| ip)
+        });
+    }
+    while let Some(sonuc) = yoklamalar.join_next().await {
+        if let Ok(Some(ip)) = sonuc {
+            return Some(ip);
+        }
+    }
+    None
+}
+
+/// Sunshine portunda ilk yanit veren aday; hicbiri yanit vermezse (host
+/// uyuyor/kapali) LAN sirasi yedegi kullanilir.
+async fn ulasilabilir_adres(adresler: &[String]) -> Option<String> {
+    let adaylar = aday_adresler(adresler);
+    let yedek = *adaylar.first()?;
+    if adaylar.len() == 1 {
+        return Some(yedek.to_string());
+    }
+    let secilen = ilk_yanit_veren(adaylar, olcum::SUNSHINE_PORT).await;
+    Some(secilen.unwrap_or(yedek).to_string())
+}
+
+/// Ayni hesapta ayni host icin tek guncel kayit gerekir; birden fazlasi reddedilir.
+fn tekil_kayit<'a>(
+    liste: &'a [afudesk_core::google_drive::CihazKaydi],
+    kimlik: &str,
+    sub: &str,
+    simdi: i64,
+) -> Result<Option<&'a afudesk_core::google_drive::CihazKaydi>, ()> {
+    let mut eslesen = liste
+        .iter()
+        .filter(|k| k.host == kimlik && k.erisim && k.guncel(sub, simdi));
+    let ilk = eslesen.next();
+    if eslesen.next().is_some() {
+        return Err(());
+    }
+    Ok(ilk)
 }
 
 fn hedef_adresi(kimlik: &str) -> Option<String> {
-    // Google oturumu aciksa guncel dizin adresleri bayat yerel kayittan once gelir.
-    let guncel = afudesk::rt().block_on(async {
-        let g = google::etkin_hesap().await.ok()?;
-        let liste = g.dizin.liste().await.ok()?;
-        liste
-            .iter()
-            .find(|k| {
-                k.host == kimlik && k.erisim && k.guncel(g.hesap.sub(), afudesk_core::kod::simdi())
-            })
-            .and_then(|k| akis_adresi(&k.adresler))
-    });
-    guncel.or_else(|| {
-        afudesk::kayitlar()
+    afudesk::rt().block_on(async {
+        // Google oturumu aciksa guncel dizin adresleri bayat yerel kayittan once gelir.
+        let guncel = async {
+            let g = google::etkin_hesap().await.ok()?;
+            let liste = g.dizin.liste().await.ok()?;
+            Some(
+                tekil_kayit(&liste, kimlik, g.hesap.sub(), afudesk_core::kod::simdi())
+                    .map(|k| k.map(|k| k.adresler.clone())),
+            )
+        }
+        .await;
+        match guncel {
+            // Kayit cakismasi: yanlis cihaza gitmemek icin hedef cozulmez.
+            Some(Err(())) => return None,
+            Some(Ok(Some(adresler))) => {
+                if let Some(adres) = ulasilabilir_adres(&adresler).await {
+                    return Some(adres);
+                }
+            }
+            _ => {}
+        }
+        let adresler = afudesk::kayitlar()
             .izleyiciler
             .iter()
             .find(|k| k.host_kimlik == kimlik)
-            .and_then(|k| akis_adresi(&k.son_adresler))
+            .map(|k| k.son_adresler.clone())?;
+        ulasilabilir_adres(&adresler).await
     })
 }
 
@@ -284,6 +348,56 @@ mod tests {
         assert_eq!(akis_adresi(&adresler).as_deref(), Some("192.168.1.24"));
         let sanal = ["100.64.1.2:1", "172.20.0.1:1"].map(String::from);
         assert_eq!(akis_adresi(&sanal).as_deref(), Some("172.20.0.1"));
+    }
+
+    fn kayit(host: &str, izleyici: &str) -> afudesk_core::google_drive::CihazKaydi {
+        afudesk_core::google_drive::CihazKaydi {
+            v: 1,
+            sub: "hesap".into(),
+            host: host.into(),
+            izleyici: izleyici.into(),
+            ad: "PC".into(),
+            platform: "windows".into(),
+            adresler: vec![],
+            relaylar: vec![],
+            son_gorulme: 1000,
+            erisim: true,
+        }
+    }
+
+    #[test]
+    fn birden_fazla_guncel_kayit_reddedilir() {
+        let tek = [kayit("h", "i1"), kayit("baska", "i2")];
+        assert!(matches!(tekil_kayit(&tek, "h", "hesap", 1000), Ok(Some(_))));
+        assert!(matches!(tekil_kayit(&tek, "yok", "hesap", 1000), Ok(None)));
+        let cift = [kayit("h", "i1"), kayit("h", "i2")];
+        assert!(tekil_kayit(&cift, "h", "hesap", 1000).is_err());
+        // Eski (guncel olmayan) ikinci kayit cakisma sayilmaz.
+        let mut eski = kayit("h", "i2");
+        eski.son_gorulme = 0;
+        assert!(matches!(
+            tekil_kayit(&[kayit("h", "i1"), eski], "h", "hesap", 1_000_000),
+            Ok(None)
+        ));
+    }
+
+    #[tokio::test]
+    async fn ulasilabilir_adres_yanit_vereni_secer_yoksa_lan_sirasina_doner() {
+        // Sunshine portu bu testte kapali: yedek (gercek LAN) secilir.
+        let adresler = ["192.168.56.1:1", "10.0.0.5:1"].map(String::from);
+        let yedek = akis_adresi(&adresler);
+        assert_eq!(ulasilabilir_adres(&adresler).await, yedek);
+        assert_eq!(ulasilabilir_adres(&[]).await, None);
+    }
+
+    #[tokio::test]
+    async fn ilk_yanit_veren_siralamada_geride_olsa_bile_secilir() {
+        let dinleyici = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = dinleyici.local_addr().unwrap().port();
+        let erisilemez: std::net::IpAddr = "192.0.2.1".parse().unwrap();
+        let yanit: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        assert_eq!(ilk_yanit_veren(vec![erisilemez, yanit], port).await, Some(yanit));
+        assert_eq!(ilk_yanit_veren(vec![erisilemez], port).await, None);
     }
 
     #[test]

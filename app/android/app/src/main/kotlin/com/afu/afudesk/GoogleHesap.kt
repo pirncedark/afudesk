@@ -291,10 +291,19 @@ class GoogleHesap(private val activity: FlutterActivity) {
 
             mainHandler.post {
                 if (generation == auth.generation && inFlightResult === auth.result) {
-                    if (refreshToken.isNotEmpty() && refreshToken.length <= 16_384) {
-                        try {
-                            saveRefreshToken(refreshToken)
-                        } catch (_: Exception) {}
+                    // A session without a stored refresh token would drop silently
+                    // an hour later; fail the sign-in instead.
+                    if (refreshToken.isEmpty() || refreshToken.length > 16_384) {
+                        inFlightResult = null
+                        fail(auth.result, null, "G3", status)
+                        return@post
+                    }
+                    try {
+                        saveRefreshToken(refreshToken)
+                    } catch (e: Exception) {
+                        inFlightResult = null
+                        fail(auth.result, e, "G9", status)
+                        return@post
                     }
                     inFlightResult = null
                     auth.result.success(mapOf("idToken" to idToken, "accessToken" to accessToken))

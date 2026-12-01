@@ -142,8 +142,10 @@ async fn kalici_yenile(k: KaliciOturum) -> Result<Value> {
         &k.refresh_token,
     )
     .await?;
+    let istemciler = istemcileri_birlestir(&k.istemciler, ANDROID_DERLENEN);
     let k = KaliciOturum {
         refresh_token: rotated.unwrap_or(k.refresh_token),
+        istemciler,
         ..k
     };
     // Preserve rotation even if the following JWKS/Drive requests fail.
@@ -154,7 +156,8 @@ async fn kalici_yenile(k: KaliciOturum) -> Result<Value> {
         .await
         .context("G4")?;
     g.dizin.hesabi_dogrula().await.context("G3")?;
-    g.dizin.kaydet(&g.cihaz).await.context("G3")?;
+    // Renewal must not recreate a record that was removed from the account.
+    g.dizin.yenile(&g.cihaz).await.context("G3")?;
     google_baglanti::etkinlestir(g.clone());
     *HESAP.lock().unwrap() = Some(g);
     Ok(oturum_sonucu())
@@ -174,6 +177,27 @@ fn masaustu_sir(derlenen: Option<&str>) -> Result<&str> {
 const DESKTOP_SECRET: Option<&str> = option_env!("AFUDESK_GOOGLE_DESKTOP_CLIENT_SECRET");
 #[cfg(target_os = "android")]
 const DESKTOP_SECRET: Option<&str> = None;
+
+// Public OAuth client identifier (not a secret); same value as the Android
+// build's default in app/android/app/build.gradle.kts. An explicit build-time
+// override wins, so Windows hosts accept Android audiences even without CI vars.
+const ANDROID_VARSAYILAN: &str =
+    "319814222024-kn349dk2ef91e3t7odpgkp6c99khkfo6.apps.googleusercontent.com";
+const ANDROID_DERLENEN: Option<&str> = match option_env!("AFUDESK_GOOGLE_ANDROID_CLIENT_ID") {
+    Some(id) if !id.is_empty() => Some(id),
+    _ => Some(ANDROID_VARSAYILAN),
+};
+
+/// Adds the Android audience to a stored session's list without duplicates.
+fn istemcileri_birlestir(kayitli: &[String], android: Option<&str>) -> Vec<String> {
+    let mut sonuc = kayitli.to_vec();
+    if let Some(id) = android.filter(|id| !id.is_empty()) {
+        if !sonuc.iter().any(|mevcut| mevcut == id) {
+            sonuc.push(id.to_owned());
+        }
+    }
+    sonuc
+}
 
 fn web_istemci<'a>(ayarlar: &'a Value, derlenen: Option<&'a str>) -> Option<&'a str> {
     ayarlar["webClientId"]
@@ -231,13 +255,20 @@ async fn taze_hesap() -> Result<Arc<Erisim>> {
     let g = hesap()?;
     if yenileme_gerekli(g.hesap.gecerlilik_sonu(), afudesk_core::kod::simdi()) {
         let kalici = KALICI.lock().unwrap().clone();
-        // Android renews silently from Kotlin ("yenile"/"androidYenile"); there
-        // is no desktop secret to refresh with here.
-        if let Some(k) = kalici.filter(|k| k.refresh_token != "android") {
+        // Android renews silently from Kotlin ("androidYenile"); Dart reruns the
+        // call after that. There is no desktop secret to refresh with here.
+        if let Some(k) = kalici {
+            if sessiz_android_mi(&k) {
+                return Err(anyhow!("android_sessiz"));
+            }
             kalici_yenile(k).await?;
         }
     }
     hesap()
+}
+
+fn sessiz_android_mi(k: &KaliciOturum) -> bool {
+    k.refresh_token == "android"
 }
 
 fn yenileme_gerekli(son: i64, simdi: i64) -> bool {
@@ -359,7 +390,7 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
             // The desktop host must also accept ID tokens minted for this same
             // project's Android client; no other audience is added.
             let android =
-                android_istemci(&ayarlar, option_env!("AFUDESK_GOOGLE_ANDROID_CLIENT_ID"));
+                android_istemci(&ayarlar, ANDROID_DERLENEN);
             let kabul_edilen = istemciler(desktop, web, android);
             let secret = if cfg!(target_os = "android") {
                 None
@@ -481,6 +512,7 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
             };
             let mut k = cihaz()?;
             adresleri_yenile(&mut k);
+            let yenilendi = yenilenme_kimligi.is_some();
             let g = if let Some((sub, nonce)) = yenilenme_kimligi {
                 Erisim::yenilenmis(id, access, kabul_edilen, k, &sub, &nonce)
                     .await
@@ -491,7 +523,11 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
                     .context("G4")?
             };
             g.dizin.hesabi_dogrula().await.context("G3")?;
-            g.dizin.kaydet(&g.cihaz).await.context("G3")?;
+            if yenilendi {
+                g.dizin.yenile(&g.cihaz).await.context("G3")?;
+            } else {
+                g.dizin.kaydet(&g.cihaz).await.context("G3")?;
+            }
             google_baglanti::etkinlestir(g.clone());
             *HESAP.lock().unwrap() = Some(g);
             *KALICI.lock().unwrap() = kalici;
@@ -790,6 +826,21 @@ mod tests {
         assert!(d_masaustu
             .dogrula(fixture["token"].as_str().unwrap(), 1_700_000_100)
             .is_err());
+    }
+
+    #[test]
+    fn eski_kalici_oturuma_android_istemcisi_tekrarsiz_eklenir() {
+        let eski = vec![
+            "desktop.apps.googleusercontent.com".to_owned(),
+            "web.apps.googleusercontent.com".to_owned(),
+        ];
+        let yeni = istemcileri_birlestir(&eski, Some(ANDROID_VARSAYILAN));
+        assert_eq!(yeni.len(), 3);
+        assert_eq!(yeni[2], ANDROID_VARSAYILAN);
+        assert_eq!(istemcileri_birlestir(&yeni, Some(ANDROID_VARSAYILAN)), yeni);
+        assert_eq!(istemcileri_birlestir(&eski, Some("")), eski);
+        // Derleme zamani varsayilan bos olamaz; Windows host Android audience kabul eder.
+        assert!(ANDROID_DERLENEN.is_some_and(|id| id.ends_with(".apps.googleusercontent.com")));
     }
 
     #[test]

@@ -263,6 +263,33 @@ impl Dogrulayici {
         self.dogrula_ici(token, simdi, Some((sub, nonce)))
     }
 
+    /// Peer proof check for an established QUIC connection. A normal proof
+    /// carries the key-binding nonce. A token minted by a refresh grant has no
+    /// nonce claim; it is accepted only for the same account (`sub`) and only
+    /// when the QUIC remote key `uzak` has a current, enabled Drive device
+    /// record for this host. The nonce is then taken from that record.
+    /// Signature, issuer, audience and expiry are always verified.
+    pub fn dogrula_kanit(
+        &self,
+        token: &str,
+        simdi: i64,
+        sub: &str,
+        host: &str,
+        uzak: &str,
+        kayitlar: &[crate::google_drive::CihazKaydi],
+    ) -> Sonuc<Dogrulanmis> {
+        match self.dogrula(token, simdi) {
+            Err(e) if e.nedeni() == "nonce" => {
+                let k = kayitlar
+                    .iter()
+                    .find(|k| k.host == host && k.izleyici == uzak && k.erisim && k.guncel(sub, simdi))
+                    .ok_or(DogrulamaHatasi)?;
+                self.dogrula_yenileme(token, simdi, sub, &anahtar_nonce(&k.host, &k.izleyici))
+            }
+            sonuc => sonuc,
+        }
+    }
+
     fn dogrula_ici(
         &self,
         token: &str,
@@ -470,6 +497,73 @@ mod dizin_testleri {
         assert!(d
             .dogrula_yenileme(&expired, NOW, "test-account", "test-nonce")
             .is_err());
+    }
+
+    #[test]
+    fn noncesiz_yenilenmis_kanit_yalniz_drive_kaydi_ve_quic_anahtariyla_kabul_edilir() {
+        use crate::google_drive::{drive_karari, CihazKaydi};
+        let d = Dogrulayici::yeni(vec![WEB.into()], TEST_JWKS).unwrap();
+        let noncesiz = signed_claims(|c| {
+            c.as_object_mut().unwrap().remove("nonce");
+        });
+        // Dogrudan dogrulama hala nonce ister.
+        assert!(d.dogrula(&noncesiz, NOW).is_err());
+        let kayit = CihazKaydi {
+            v: 1,
+            sub: "test-account".into(),
+            host: "host".into(),
+            izleyici: "viewer".into(),
+            ad: "Telefon".into(),
+            platform: "android".into(),
+            adresler: vec![],
+            relaylar: vec![],
+            son_gorulme: NOW,
+            erisim: true,
+        };
+        let yerel = Dogrulanmis {
+            sub: "test-account".into(),
+            nonce: "yerel".into(),
+            exp: NOW + 3600,
+            email: None,
+            name: None,
+        };
+        let karsi = d
+            .dogrula_kanit(&noncesiz, NOW, "test-account", "host", "viewer", &[kayit.clone()])
+            .unwrap();
+        assert_eq!(
+            drive_karari(&yerel, Ok(&karsi), "viewer", &[kayit.clone()], NOW),
+            Karar::Kabul
+        );
+        // Kayit yok, erisim kapali, baska anahtar, baska host, baska hesap, bayat kayit.
+        let kapali = CihazKaydi { erisim: false, ..kayit.clone() };
+        let bayat = CihazKaydi { son_gorulme: NOW - 100_000, ..kayit.clone() };
+        for (kayitlar, host, uzak, sub) in [
+            (vec![], "host", "viewer", "test-account"),
+            (vec![kapali], "host", "viewer", "test-account"),
+            (vec![bayat], "host", "viewer", "test-account"),
+            (vec![kayit.clone()], "host", "baska-anahtar", "test-account"),
+            (vec![kayit.clone()], "baska-host", "viewer", "test-account"),
+            (vec![kayit.clone()], "host", "viewer", "baska-hesap"),
+        ] {
+            assert!(
+                d.dogrula_kanit(&noncesiz, NOW, sub, host, uzak, &kayitlar).is_err(),
+                "{host} {uzak} {sub}"
+            );
+        }
+        // Imza/exp/yanlis nonce yine reddedilir.
+        let suresi_dolmus = signed_claims(|c| {
+            c.as_object_mut().unwrap().remove("nonce");
+            c["exp"] = NOW.into();
+        });
+        assert!(d
+            .dogrula_kanit(&suresi_dolmus, NOW, "test-account", "host", "viewer", &[kayit.clone()])
+            .is_err());
+        // Baska anahtara bagli nonce'lu kanit drive_karari'nda Red olur.
+        let yanlis = signed_claims(|c| c["nonce"] = "baska".into());
+        let y = d
+            .dogrula_kanit(&yanlis, NOW, "test-account", "host", "viewer", &[kayit.clone()])
+            .unwrap();
+        assert_eq!(drive_karari(&yerel, Ok(&y), "viewer", &[kayit], NOW), Karar::Red);
     }
 
     #[tokio::test]

@@ -94,11 +94,19 @@ impl Erisim {
         uzak: &str,
     ) -> Result<(Karar, String), DogrulamaHatasi> {
         let d = Dogrulayici::google_dan(self.istemciler.clone()).await?;
-        let karsi = d.dogrula(&kanit.0, crate::kod::simdi())?;
+        let simdi = crate::kod::simdi();
+        let liste = self.dizin.liste().await?;
+        let karsi = d.dogrula_kanit(
+            &kanit.0,
+            simdi,
+            self.hesap.sub(),
+            &self.cihaz.host,
+            uzak,
+            &liste,
+        )?;
         if self.hesap.sub() != karsi.sub() {
             return Ok((Karar::OnaySor, String::new()));
         }
-        let liste = self.dizin.liste().await?;
         // A removed/disabled local device cannot keep hosting from memory.
         if !liste.iter().any(|k| {
             k.host == self.cihaz.host

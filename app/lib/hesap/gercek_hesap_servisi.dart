@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../motor.dart';
@@ -19,7 +20,7 @@ typedef GoogleOturumAc =
       required bool terminalleBasla,
     });
 
-class GercekHesapServisi extends HesapServisi {
+class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   GercekHesapServisi({
     required this.islem,
     required this.googleBaglan,
@@ -128,7 +129,39 @@ class GercekHesapServisi extends HesapServisi {
   Future<dynamic> _cagir(String op, [String data = '']) async =>
       jsonDecode(await islem(op, data));
 
+  bool _gozlemci = false;
+
+  /// Android suspends the 60 s timer in the background; renew on return too.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_yenile());
+  }
+
+  void _yasamDongusunuIzle() {
+    if (_gozlemci || !Platform.isAndroid) return;
+    try {
+      WidgetsBinding.instance.addObserver(this);
+      _gozlemci = true;
+    } catch (_) {
+      /* No Flutter binding (headless): the timer alone applies. */
+    }
+  }
+
+  /// Runs a Drive/Google call; if Rust needs the Android silent grant first,
+  /// renews through Kotlin once and repeats the call.
+  Future<T> _taze<T>(Future<T> Function() cagri) async {
+    try {
+      return await cagri();
+    } catch (err) {
+      if (!'$err'.contains('android_sessiz') || _hesap == null) rethrow;
+      final identity = await _androidYenile();
+      await _kimligiAl(identity);
+      return await cagri();
+    }
+  }
+
   void _saatBaslat() {
+    _yasamDongusunuIzle();
     _geriYukleme?.cancel();
     _yenidenDeneme = 0;
     _heartbeat?.cancel();
@@ -357,7 +390,8 @@ class GercekHesapServisi extends HesapServisi {
   }
 
   @override
-  Future<List<Cihaz>> bilgisayarlarim() async => (await _cagir('liste') as List)
+  Future<List<Cihaz>> bilgisayarlarim() async =>
+      (await _taze(() => _cagir('liste')) as List)
       .map(
         (v) => Cihaz(
           id: v['id'] as String,
@@ -492,7 +526,7 @@ class GercekHesapServisi extends HesapServisi {
   Future<void> uzaktanErisimAyarla(bool acik) => acik ? girisYap() : cikisYap();
   @override
   Future<void> cihazCikar(String cihazId) async {
-    await _cagir('cikar', cihazId);
+    await _taze(() => _cagir('cikar', cihazId));
   }
 
   @override
@@ -503,6 +537,7 @@ class GercekHesapServisi extends HesapServisi {
     _baglantiNesli++;
     _geriYukleme?.cancel();
     _heartbeat?.cancel();
+    if (_gozlemci) WidgetsBinding.instance.removeObserver(this);
     _host.cancel();
     _akis.close();
     super.dispose();
