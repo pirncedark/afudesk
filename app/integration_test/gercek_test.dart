@@ -31,6 +31,15 @@ void main() {
 
   testWidgets('gerçek motor: kod üret → bağlan → onayla → gerçek ekran → kes', (t) async {
     final motor = RustMotor();
+    final izleyiciMotor = RustMotor();
+    StreamSubscription<IzleyiciOlay>? abone;
+    addTearDown(() async {
+      await abone?.cancel();
+      await izleyiciMotor.izleyiciKapat();
+      await izleyiciMotor.dispose();
+      await motor.hostDurdur();
+      await motor.dispose();
+    });
     await t.pumpWidget(AfuDeskUygulama(motor: motor));
     await t.tap(find.byKey(const Key('secenek_ver')));
     await bekle(t, () => find.byKey(const Key('ver_kod')).evaluate().isNotEmpty, ne: 'kod üretilmedi');
@@ -45,18 +54,17 @@ void main() {
     // Yanlış parola: bağlanmadan reddedilmeli.
     late IzleyiciOlay yanlis;
     await t.runAsync(() async {
-      yanlis = await RustMotor().baglan(kod: kod, parola: '000000', ad: 'Yanlis').first;
+      yanlis = await izleyiciMotor.baglan(kod: kod, parola: '000000', ad: 'Yanlis').first;
     });
     expect(yanlis.tur, 'hata');
     expect(yanlis.metin, 'Parola yanlış.');
 
     // Doğru parola: ikinci motorla bağlan (aynı süreç, gerçek ağ).
     final olaylar = <IzleyiciOlay>[];
-    late StreamSubscription<IzleyiciOlay> abone;
     await t.runAsync(() async {
-      abone = RustMotor().baglan(kod: kod, parola: parola, ad: 'Deneme').listen((o) {
+      abone = izleyiciMotor.baglan(kod: kod, parola: parola, ad: 'Deneme').listen((o) {
         olaylar.add(o);
-        if (o.tur == 'kare') RustMotor().kareCizildi();
+        if (o.tur == 'kare') izleyiciMotor.kareCizildi();
       });
     });
     await bekle(t, () => find.text('Deneme bağlanmak istiyor').evaluate().isNotEmpty, ne: 'istek penceresi açılmadı');
@@ -89,28 +97,37 @@ void main() {
     // Eski kodla tekrar bağlanılamaz (bilet yakıldı).
     final eski = <IzleyiciOlay>[];
     await t.runAsync(() async {
-      final s = RustMotor().baglan(kod: kod, parola: parola, ad: 'Tekrar').listen(eski.add, onError: (_) {});
+      final s = izleyiciMotor.baglan(kod: kod, parola: parola, ad: 'Tekrar').listen(eski.add, onError: (_) {});
       await Future<void>.delayed(const Duration(seconds: 4));
       await s.cancel();
     });
     expect(find.text('Tekrar bağlanmak istiyor'), findsNothing);
-    await abone.cancel();
+    await abone?.cancel();
+    abone = null;
   });
 
   testWidgets('gerçek motor: izleyici arayüzü koda bağlanır ve gerçek ekranı çizer', (t) async {
     final motor = RustMotor();
+    final hostMotor = RustMotor();
+    StreamSubscription<HostOlay>? host;
+    addTearDown(() async {
+      await host?.cancel();
+      await hostMotor.hostDurdur();
+      await hostMotor.dispose();
+      await motor.izleyiciKapat();
+      await motor.dispose();
+    });
     // Host'u arayüzsüz, motorla başlat; isteği otomatik kabul et.
     String kod = '', parola = '';
-    late StreamSubscription<HostOlay> host;
     await t.runAsync(() async {
       final hazir = Completer<void>();
-      host = RustMotor().hostBaslat(ad: 'Uzak PC').listen((o) {
+      host = hostMotor.hostBaslat(ad: 'Uzak PC').listen((o) {
         if (o.tur == 'hazir' && !hazir.isCompleted) {
           kod = o.kod;
           parola = o.parola;
           hazir.complete();
         }
-        if (o.tur == 'istek') RustMotor().hostKabul(kontrol: true, oyunKolu: true);
+        if (o.tur == 'istek') hostMotor.hostKabul(kontrol: true, oyunKolu: true);
       });
       await hazir.future.timeout(const Duration(seconds: 20));
     });
@@ -138,7 +155,8 @@ void main() {
     await t.tap(find.byKey(const Key('oturum_kes')));
     await t.pump(const Duration(milliseconds: 600));
     expect(find.byKey(const Key('baglan_dugme')), findsOneWidget);
-    await host.cancel();
-    await RustMotor().hostDurdur();
+    await host?.cancel();
+    host = null;
+    await hostMotor.hostDurdur();
   });
 }
