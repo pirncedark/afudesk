@@ -21,3 +21,4 @@
 2026-12-01 · AfuDesk 4. tur: 6 bulgu (kanıt nonce, android_sessiz, yenileme birleştirme, istemci sınırı, release env, yerel IP) · commit
 2026-12-02 · AfuDesk Windows başlık+üst bant birleştirildi (native NCCALCSIZE + afudesk/pencere) · feature/game-mode commit
 2026-12-02 · AfuDesk 5. tur tarama: oturum nesli/duraklat BEKLEYEN, init_app temizlik, android_sessiz Türkçe mesaj · commit sonrası bkz git log
+2026-12-02 · AfuDesk 6. tur A: Flutter paket önbelleği onarıldı, iki Windows eklentisinin kaydı doğrulandı. B için kurulum çağrısını köprüye ekleme izni bekleniyor.
