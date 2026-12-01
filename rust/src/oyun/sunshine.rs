@@ -55,12 +55,12 @@ fn kurulum() -> Result<Kurulum, String> {
     // No secrets or user input are passed to this inventory process.
     let script = r#"
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-$service = Get-CimInstance Win32_Service -Filter "Name='SunshineService' OR Name='SunshineSvc'" -OperationTimeoutSec 5 -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
+$service = Get-CimInstance Win32_Service -Filter "Name='SunshineService' OR Name='SunshineSvc'" -OperationTimeoutSec 3 -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
 $dirs = @()
 if ($service.PathName -match '^"?(.*?)[\\/]tools[\\/]sunshinesvc\.exe"?(?:\s|$)') { $dirs += $Matches[1] }
 $dirs += @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Sunshine' }
 $file = $dirs | ForEach-Object { Get-Item -LiteralPath (Join-Path $_ 'sunshine.exe') -ErrorAction SilentlyContinue } | Select-Object -First 1
-$gpu = @(Get-CimInstance Win32_VideoController -OperationTimeoutSec 5 -ErrorAction SilentlyContinue | ForEach-Object { if ($_.PNPDeviceID) { $_.PNPDeviceID } })
+$gpu = @(Get-CimInstance Win32_VideoController -OperationTimeoutSec 3 -ErrorAction SilentlyContinue | ForEach-Object { if ($_.PNPDeviceID) { $_.PNPDeviceID } })
 $running = $null
 if ($service) { $running = $service.State -eq 'Running' }
 @{exe=$file.FullName;surum=$file.VersionInfo.ProductVersion;servis=$running;servis_adi=$service.Name;gpu=$gpu} | ConvertTo-Json -Compress
@@ -98,7 +98,10 @@ if ($service) { $running = $service.State -eq 'Running' }
                         return Err(SURE_HATASI.into());
                     }
                     bilgi = al
-                        .recv_timeout(son.saturating_duration_since(Instant::now()))
+                        .recv_timeout(
+                            son.saturating_duration_since(Instant::now())
+                                .max(Duration::from_millis(100)),
+                        )
                         .map_err(|_| SURE_HATASI)?
                         .ok_or(SURE_HATASI)?;
                     break;
@@ -139,6 +142,7 @@ fn config_dizini(exe: &Path) -> Option<PathBuf> {
 /// Sunshine keeps the first setting and consumes bracketed lists across lines.
 /// Match exact keys/values so unknown spellings can never enable local pairing.
 fn ayar<'a>(metin: &'a str, anahtar: &str) -> Option<&'a str> {
+    let metin = metin.strip_prefix('\u{feff}').unwrap_or(metin);
     let mut derinlik = 0;
     for line in metin.lines() {
         let liste_metni = if derinlik > 0 {
@@ -230,7 +234,14 @@ fn servis_baslat(ad: &str) -> Result<(), String> {
             .collect::<Vec<u16>>()
     };
     let fiil = genis("runas");
-    let dosya = genis("sc.exe");
+    let Some(kok) = std::env::var_os("SystemRoot") else {
+        return Err("Sunshine başlatılamadı.".into());
+    };
+    let sc = PathBuf::from(kok).join(r"System32\sc.exe");
+    if !sc.is_file() {
+        return Err("Sunshine başlatılamadı.".into());
+    }
+    let dosya = genis(&sc.to_string_lossy());
     let parametre = genis(&format!("start {ad}"));
     // SAFETY: all strings are NUL-terminated and outlive the call.
     unsafe {
@@ -504,6 +515,15 @@ mod tests {
         }
         assert_eq!(
             ayar("origin_web_ui_allowed = pc\r\n", "origin_web_ui_allowed"),
+            Some("pc")
+        );
+    }
+
+    #[test]
+    fn sunshine_conf_utf8_bom_ilk_satiri_bozmaz() {
+        assert_eq!(
+            ayar("\u{feff}origin_web_ui_allowed = pc
+", "origin_web_ui_allowed"),
             Some("pc")
         );
     }

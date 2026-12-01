@@ -77,6 +77,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
   }
 
   Future<void> _servisiBaslat() async {
+    if (_baslatiyor || _mesgul) return;
     setState(() {
       _baslatiyor = true;
       _hata = null;
@@ -92,16 +93,20 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
           : 'Sunshine başlatılamadı.';
     }
     if (!mounted) return;
-    setState(() => _baslatiyor = false);
     // `sc start` servis START_PENDING iken dönebilir; çalışana dek en fazla 5 kez yenile.
-    for (var i = 0; i < 5; i++) {
-      await _yenile();
-      if (!mounted) return;
-      if (hata != null || _bilgi?.servisCalisiyor == true) break;
-      await Future<void>.delayed(const Duration(seconds: 1));
-      if (!mounted) return;
+    // Düğme tüm bekleme boyunca kapalı kalır (ikinci UAC/yenileme döngüsü açılmasın).
+    try {
+      for (var i = 0; i < 5; i++) {
+        await _yenile();
+        if (!mounted) return;
+        if (hata != null || _bilgi?.servisCalisiyor == true) break;
+        if (i < 4) await Future<void>.delayed(const Duration(seconds: 1));
+        if (!mounted) return;
+      }
+    } finally {
+      if (mounted) setState(() => _baslatiyor = false);
     }
-    if (hata != null) setState(() => _hata = hata);
+    if (mounted && hata != null) setState(() => _hata = hata);
   }
 
   Future<void> _eslestir() async {
@@ -169,7 +174,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
         actions: [
           IconButton(
             tooltip: 'Yenile',
-            onPressed: _mesgul ? null : _yenile,
+            onPressed: _mesgul || _baslatiyor ? null : _yenile,
             icon: const Icon(Icons.refresh),
           ),
         ],

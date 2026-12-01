@@ -148,13 +148,21 @@ class _AnaSayfaDurum extends State<AnaSayfa> {
                   style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                 ),
               ),
-              for (final c in _kayitli)
-                ListTile(
-                  minTileHeight: 48,
-                  leading: const Icon(Icons.computer_rounded),
-                  title: Text(c.ad),
-                  onTap: () => Navigator.pop(context, c),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      for (final c in _kayitli)
+                        ListTile(
+                          minTileHeight: 48,
+                          leading: const Icon(Icons.computer_rounded),
+                          title: Text(c.ad),
+                          onTap: () => Navigator.pop(context, c),
+                        ),
+                    ],
+                  ),
                 ),
+              ),
             ],
           ),
         ),

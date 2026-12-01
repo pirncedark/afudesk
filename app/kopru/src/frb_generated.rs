@@ -1357,6 +1357,7 @@ fn wire__crate__api__oyun__oyun_olcum_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_hedef = <String>::sse_decode(&mut deserializer);
+            let api_oturum_no = <u32>::sse_decode(&mut deserializer);
             let api_olaylar = <StreamSink<
                 crate::api::oyun::OyunOlcum,
                 flutter_rust_bridge::for_generated::SseCodec,
@@ -1365,7 +1366,7 @@ fn wire__crate__api__oyun__oyun_olcum_impl(
             move |context| {
                 transform_result_sse::<_, ()>((move || {
                     let output_ok = Ok::<_, ()>({
-                        crate::api::oyun::oyun_olcum(api_hedef, api_olaylar);
+                        crate::api::oyun::oyun_olcum(api_hedef, api_oturum_no, api_olaylar);
                     })?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -1395,11 +1396,12 @@ fn wire__crate__api__oyun__oyun_olcum_durdur_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_oturum_no = <u32>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ()>((move || {
                     let output_ok = Ok::<_, ()>({
-                        crate::api::oyun::oyun_olcum_durdur();
+                        crate::api::oyun::oyun_olcum_durdur(api_oturum_no);
                     })?;
                     std::result::Result::Ok(output_ok)
                 })())

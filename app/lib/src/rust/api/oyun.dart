@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `akis_adresi`, `baslat`, `hedef_adresi`
+// These functions are ignored because they are not marked as `pub`: `akis_adresi`, `baslat`, `hedef_adresi`, `kilitle`, `lan_sirasi`, `link_local_mi`, `olcum_suruyor`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`
 
 Future<bool> moonlightKurulu() =>
@@ -38,11 +38,16 @@ Future<String?> oyunBaslat({
 );
 
 /// Sunshine host portuna TCP baglanti suresini 2 sn'de bir olcer ve akitir.
-Stream<OyunOlcum> oyunOlcum({required String hedef}) =>
-    RustLib.instance.api.crateApiOyunOyunOlcum(hedef: hedef);
+/// `oturum_no` Dart tarafindan artan sayi olarak verilir.
+Stream<OyunOlcum> oyunOlcum({required String hedef, required int oturumNo}) =>
+    RustLib.instance.api.crateApiOyunOyunOlcum(
+      hedef: hedef,
+      oturumNo: oturumNo,
+    );
 
-Future<void> oyunOlcumDurdur() =>
-    RustLib.instance.api.crateApiOyunOyunOlcumDurdur();
+/// Yalniz verilen oturumu (ve eskilerini) durdurur; daha yeni oturuma dokunmaz.
+Future<void> oyunOlcumDurdur({required int oturumNo}) =>
+    RustLib.instance.api.crateApiOyunOyunOlcumDurdur(oturumNo: oturumNo);
 
 Future<void> sunshineBaslat() =>
     RustLib.instance.api.crateApiOyunSunshineBaslat();

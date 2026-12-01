@@ -40,6 +40,20 @@ fn link_local_mi(ip: &std::net::IpAddr) -> bool {
     }
 }
 
+/// Gercek LAN (192.168/10) once; WSL/Hyper-V/Docker (172.16/12) ve Tailscale/CGNAT
+/// (100.64/10) sanal arayuzleri son siraya.
+fn lan_sirasi(ip: std::net::IpAddr) -> u8 {
+    let std::net::IpAddr::V4(a) = ip else { return 1 };
+    let o = a.octets();
+    match (o[0], o[1]) {
+        (192, 168) => 0,
+        (10, _) => 1,
+        (172, 16..=31) => 2,
+        (100, 64..=127) => 3,
+        _ => 1,
+    }
+}
+
 fn akis_adresi(adresler: &[String]) -> Option<String> {
     adresler
         .iter()
@@ -48,20 +62,13 @@ fn akis_adresi(adresler: &[String]) -> Option<String> {
         .filter(|ip| {
             !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() && !link_local_mi(ip)
         })
-        .min_by_key(|ip| (afudesk_core::ag::genel_mi(*ip), ip.is_ipv6()))
+        .min_by_key(|ip| (afudesk_core::ag::genel_mi(*ip), lan_sirasi(*ip), ip.is_ipv6()))
         .map(|ip| ip.to_string())
 }
 
 fn hedef_adresi(kimlik: &str) -> Option<String> {
-    if let Some(adres) = afudesk::kayitlar()
-        .izleyiciler
-        .iter()
-        .find(|k| k.host_kimlik == kimlik)
-        .and_then(|k| akis_adresi(&k.son_adresler))
-    {
-        return Some(adres);
-    }
-    afudesk::rt().block_on(async {
+    // Google oturumu aciksa guncel dizin adresleri bayat yerel kayittan once gelir.
+    let guncel = afudesk::rt().block_on(async {
         let g = google::etkin_hesap().await.ok()?;
         let liste = g.dizin.liste().await.ok()?;
         liste
@@ -70,6 +77,13 @@ fn hedef_adresi(kimlik: &str) -> Option<String> {
                 k.host == kimlik && k.erisim && k.guncel(g.hesap.sub(), afudesk_core::kod::simdi())
             })
             .and_then(|k| akis_adresi(&k.adresler))
+    });
+    guncel.or_else(|| {
+        afudesk::kayitlar()
+            .izleyiciler
+            .iter()
+            .find(|k| k.host_kimlik == kimlik)
+            .and_then(|k| akis_adresi(&k.son_adresler))
     })
 }
 
@@ -100,7 +114,9 @@ fn baslat(argumanlar: &[String]) -> Option<String> {
             durum
         });
         afudesk::rt().block_on(async {
-            match tokio::time::timeout(std::time::Duration::from_secs(10), bekleme).await {
+            // Argumansiz acilis (eslesme) pencere acik kalir; erken cokme kontrolu kisa tutulur.
+            let sure = if argumanlar.is_empty() { 1 } else { 10 };
+            match tokio::time::timeout(std::time::Duration::from_secs(sure), bekleme).await {
                 Ok(Ok(Ok(durum))) if durum.success() => Ok(()),
                 Ok(_) => Err("Moonlight hemen kapandı, bilgisayarla eşleştirmeyi kontrol et."),
                 Err(_) => Ok(()),
@@ -172,13 +188,21 @@ pub struct OyunOlcum {
     pub rtt_ms: Option<u32>,
 }
 
+/// En yeni olcum oturumu ve o ana dek durdurulan en buyuk oturum (FRB cagrilari sirasiz gelebilir).
 static OLCUM_NO: AtomicU64 = AtomicU64::new(0);
+static OLCUM_DURDURULAN: AtomicU64 = AtomicU64::new(0);
+
+fn olcum_suruyor(no: u64) -> bool {
+    OLCUM_NO.load(Ordering::SeqCst) == no && OLCUM_DURDURULAN.load(Ordering::SeqCst) < no
+}
 
 /// Sunshine host portuna TCP baglanti suresini 2 sn'de bir olcer ve akitir.
-pub fn oyun_olcum(hedef: String, olaylar: StreamSink<OyunOlcum>) {
-    let no = OLCUM_NO.fetch_add(1, Ordering::SeqCst) + 1;
+/// `oturum_no` Dart tarafindan artan sayi olarak verilir.
+pub fn oyun_olcum(hedef: String, oturum_no: u32, olaylar: StreamSink<OyunOlcum>) {
+    let no = u64::from(oturum_no);
+    OLCUM_NO.fetch_max(no, Ordering::SeqCst);
     afudesk::rt().spawn(async move {
-        while OLCUM_NO.load(Ordering::SeqCst) == no {
+        while olcum_suruyor(no) {
             let cozulen = hedef.clone();
             let adres = tokio::task::spawn_blocking(move || hedef_adresi(&cozulen))
                 .await
@@ -193,11 +217,17 @@ pub fn oyun_olcum(hedef: String, olaylar: StreamSink<OyunOlcum>) {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             };
-            while OLCUM_NO.load(Ordering::SeqCst) == no {
+            let mut basarisiz = 0;
+            while olcum_suruyor(no) {
                 let hedef = SocketAddr::new(adres, olcum::SUNSHINE_PORT);
                 let rtt_ms = olcum::tcp_rtt_ms(hedef, Duration::from_secs(1)).await;
                 if olaylar.add(OyunOlcum { rtt_ms }).is_err() {
                     return;
+                }
+                // Art arda 3 basarisiz olcumde adresi bastan coz (baglanti/IP degismis olabilir).
+                basarisiz = if rtt_ms.is_none() { basarisiz + 1 } else { 0 };
+                if basarisiz >= 3 {
+                    break;
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
@@ -205,8 +235,9 @@ pub fn oyun_olcum(hedef: String, olaylar: StreamSink<OyunOlcum>) {
     });
 }
 
-pub fn oyun_olcum_durdur() {
-    OLCUM_NO.fetch_add(1, Ordering::SeqCst);
+/// Yalniz verilen oturumu (ve eskilerini) durdurur; daha yeni oturuma dokunmaz.
+pub fn oyun_olcum_durdur(oturum_no: u32) {
+    OLCUM_DURDURULAN.fetch_max(u64::from(oturum_no), Ordering::SeqCst);
 }
 
 pub fn sunshine_baslat() -> anyhow::Result<()> {
@@ -245,6 +276,24 @@ mod tests {
         assert_eq!(akis_adresi(&adresler).as_deref(), Some("10.0.0.5"));
         let yalniz = ["169.254.3.4:1", "[fe80::1]:1"].map(String::from);
         assert_eq!(akis_adresi(&yalniz), None);
+    }
+
+    #[test]
+    fn akis_adresi_gercek_lan_sanal_arayuzlerden_once() {
+        let adresler = ["100.64.1.2:1", "172.20.0.1:1", "192.168.1.24:1"].map(String::from);
+        assert_eq!(akis_adresi(&adresler).as_deref(), Some("192.168.1.24"));
+        let sanal = ["100.64.1.2:1", "172.20.0.1:1"].map(String::from);
+        assert_eq!(akis_adresi(&sanal).as_deref(), Some("172.20.0.1"));
+    }
+
+    #[test]
+    fn olcum_durdur_yalniz_eslesen_oturumu_kapatir() {
+        // Sirasiz gelen: yeni oturum (9) basladi, eski oturumun (8) durdur'u sonra geldi.
+        OLCUM_NO.fetch_max(9, Ordering::SeqCst);
+        oyun_olcum_durdur(8);
+        assert!(olcum_suruyor(9));
+        oyun_olcum_durdur(9);
+        assert!(!olcum_suruyor(9));
     }
 
     #[test]

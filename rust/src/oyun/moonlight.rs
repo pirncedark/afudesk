@@ -279,6 +279,8 @@ pub fn stream_argumanlari(
     // Moonlight'in kendi katmani; baska bir kaynaktan FPS okunamaz (olcum.rs).
     if ayar.performans_katmani {
         arglar.push("--performance-overlay".to_string());
+    } else {
+        arglar.push("--no-performance-overlay".to_string());
     }
 
     Ok(arglar)
@@ -518,6 +520,7 @@ fn test_varsayilan_1080p60_cli_argumanlari() {
             "--audio-config",
             "stereo",
             "--multi-controller",
+            "--no-performance-overlay",
         ]
     );
 
@@ -626,6 +629,7 @@ fn test_yuksek_profil_4k120_hevc_argumanlari() {
     assert!(qhd_args.contains(&"AV1".to_string()));
     assert!(qhd_args.contains(&"windowed".to_string()));
     assert!(qhd_args.contains(&"--no-multi-controller".to_string()));
+    assert!(qhd_args.contains(&"--no-performance-overlay".to_string()));
 
     let h264 = OyunAyar {
         codec: Codec::H264,

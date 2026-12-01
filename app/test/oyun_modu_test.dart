@@ -19,8 +19,17 @@ class _OyunKoprusu implements RustLibApi {
 
   bool? servisCalisiyor;
   int baslatma = 0;
+  // >0: servis sunshineBaslat'tan sonra bu kadar durum sorgusu sonra ayağa kalkar.
+  int gecKalkis = 0;
+  int _beklenen = 0;
+  Object? baslatHatasi;
   @override
-  Future<OyunBilgi> crateApiOyunOyunDurum() async => OyunBilgi(
+  Future<OyunBilgi> crateApiOyunOyunDurum() async {
+    if (_beklenen > 0 && --_beklenen == 0) servisCalisiyor = true;
+    return _bilgi();
+  }
+
+  OyunBilgi _bilgi() => OyunBilgi(
     moonlightKurulu: true,
     sunshineKurulu: servisCalisiyor != null,
     sunshineYerel: false,
@@ -30,7 +39,12 @@ class _OyunKoprusu implements RustLibApi {
   @override
   Future<void> crateApiOyunSunshineBaslat() async {
     baslatma++;
-    servisCalisiyor = true;
+    if (baslatHatasi != null) throw baslatHatasi!;
+    if (gecKalkis > 0) {
+      _beklenen = gecKalkis;
+    } else {
+      servisCalisiyor = true;
+    }
   }
   @override
   Future<String?> crateApiOyunOyunBaslat({
@@ -50,10 +64,20 @@ class _OyunKoprusu implements RustLibApi {
 
   bool? katman;
   @override
-  Stream<OyunOlcum> crateApiOyunOyunOlcum({required String hedef}) =>
-      const Stream.empty();
+  Stream<OyunOlcum> crateApiOyunOyunOlcum({
+    required String hedef,
+    required int oturumNo,
+  }) {
+    acilanOturumlar.add(oturumNo);
+    return const Stream.empty();
+  }
+
+  final acilanOturumlar = <int>[];
+  final durdurulanOturumlar = <int>[];
   @override
-  Future<void> crateApiOyunOyunOlcumDurdur() async {}
+  Future<void> crateApiOyunOyunOlcumDurdur({required int oturumNo}) async {
+    durdurulanOturumlar.add(oturumNo);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -193,6 +217,125 @@ void main() {
       expect(find.text('Sunshine’ı başlat'), findsNothing);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Sunshine servisi geç ayağa kalkarsa bekleme boyunca düğme kapalı kalır',
+    (t) async {
+      addTearDown(() {
+        kopru.servisCalisiyor = null;
+        kopru.gecKalkis = 0;
+      });
+      kopru.servisCalisiyor = false;
+      kopru.gecKalkis = 3;
+      final onceki = kopru.baslatma;
+      await t.pumpWidget(
+        const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
+      );
+      await t.tap(find.byTooltip('Bu bilgisayarda Sunshine'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Sunshine’ı başlat'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      // Bekleme turlarında düğme devre dışı: ikinci UAC/yenileme döngüsü açılamaz.
+      final dugme = find.ancestor(
+        of: find.byType(CircularProgressIndicator),
+        matching: find.byType(FilledButton),
+      );
+      expect(dugme, findsOneWidget);
+      expect(t.widget<FilledButton>(dugme).onPressed, isNull);
+      await t.pumpAndSettle();
+      expect(kopru.baslatma, onceki + 1);
+      expect(find.text('Servis çalışıyor'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Sunshine başlatma UAC iptali hata metnini gösterir',
+    (t) async {
+      addTearDown(() {
+        kopru.servisCalisiyor = null;
+        kopru.baslatHatasi = null;
+      });
+      kopru.servisCalisiyor = false;
+      kopru.baslatHatasi = Exception('Başlatma iptal edildi.');
+      await t.pumpWidget(
+        const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
+      );
+      await t.tap(find.byTooltip('Bu bilgisayarda Sunshine'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Sunshine’ı başlat'));
+      await t.pumpAndSettle();
+      expect(find.text('Başlatma iptal edildi.'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Gösterge gizliyken ölçüm açılmaz; açılınca oturum no ile açılır, kapanınca durur',
+    (t) async {
+      final ayar = <String, String>{'oyunOlcumGorunur': '0'};
+      final acilan = kopru.acilanOturumlar.length;
+      final durdurulan = kopru.durdurulanOturumlar.length;
+      await t.pumpWidget(
+        MaterialApp(
+          home: OyunModuSayfasi(
+            hedef: 'ev-id',
+            ad: 'Oyun Bilgisayarı',
+            cevrimici: true,
+            ayarOku: (a) async => ayar[a],
+            ayarYaz: (a, d) async => ayar[a] = d,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(kopru.acilanOturumlar.length, acilan);
+
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pumpAndSettle();
+      expect(kopru.acilanOturumlar.length, acilan + 1);
+      final no = kopru.acilanOturumlar.last;
+
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pumpAndSettle();
+      expect(kopru.durdurulanOturumlar.length, durdurulan + 1);
+      expect(kopru.durdurulanOturumlar.last, no);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Çok cihazda Oyun Modu alt sayfası kaydırılır ve cihaz seçilir',
+    (t) async {
+      t.view.physicalSize = const Size(1100, 700);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final motor = SahteMotor();
+      for (var i = 0; i < 9; i++) {
+        motor.kayitli.add(
+          KayitliCihaz('id$i', 'Bilgisayar $i', DateTime.now(), acik: true),
+        );
+      }
+      await t.pumpWidget(MaterialApp(home: AnaSayfa(motor: motor)));
+      await t.pump();
+      await t.tap(find.byKey(const Key('secenek_oyun')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('Hangi bilgisayarda oynayacaksın?'), findsOneWidget);
+      final son = find.text('Bilgisayar 8').last;
+      await t.ensureVisible(son);
+      await t.pumpAndSettle();
+      await t.tap(son);
+      await t.pumpAndSettle();
+      expect(t.widget<OyunModuSayfasi>(find.byType(OyunModuSayfasi)).hedef, 'id8');
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    },
   );
 
   testWidgets(

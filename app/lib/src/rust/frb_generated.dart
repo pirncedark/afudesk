@@ -200,9 +200,12 @@ abstract class RustLibApi extends BaseApi {
 
   Future<String?> crateApiOyunOyunEslesmeAc();
 
-  Stream<OyunOlcum> crateApiOyunOyunOlcum({required String hedef});
+  Stream<OyunOlcum> crateApiOyunOyunOlcum({
+    required String hedef,
+    required int oturumNo,
+  });
 
-  Future<void> crateApiOyunOyunOlcumDurdur();
+  Future<void> crateApiOyunOyunOlcumDurdur({required int oturumNo});
 
   Future<void> crateApiOyunSunshineBaslat();
 
@@ -1318,7 +1321,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "oyun_eslesme_ac", argNames: []);
 
   @override
-  Stream<OyunOlcum> crateApiOyunOyunOlcum({required String hedef}) {
+  Stream<OyunOlcum> crateApiOyunOyunOlcum({
+    required String hedef,
+    required int oturumNo,
+  }) {
     final olaylar = RustStreamSink<OyunOlcum>();
     unawaited(
       handler.executeNormal(
@@ -1326,6 +1332,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           callFfi: (port_) {
             final serializer = SseSerializer(generalizedFrbRustBinding);
             sse_encode_String(hedef, serializer);
+            sse_encode_u_32(oturumNo, serializer);
             sse_encode_StreamSink_oyun_olcum_Sse(olaylar, serializer);
             pdeCallFfi(
               generalizedFrbRustBinding,
@@ -1339,7 +1346,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             decodeErrorData: null,
           ),
           constMeta: kCrateApiOyunOyunOlcumConstMeta,
-          argValues: [hedef, olaylar],
+          argValues: [hedef, oturumNo, olaylar],
           apiImpl: this,
         ),
       ),
@@ -1349,15 +1356,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiOyunOyunOlcumConstMeta => const TaskConstMeta(
     debugName: "oyun_olcum",
-    argNames: ["hedef", "olaylar"],
+    argNames: ["hedef", "oturumNo", "olaylar"],
   );
 
   @override
-  Future<void> crateApiOyunOyunOlcumDurdur() {
+  Future<void> crateApiOyunOyunOlcumDurdur({required int oturumNo}) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(oturumNo, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1370,14 +1378,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiOyunOyunOlcumDurdurConstMeta,
-        argValues: [],
+        argValues: [oturumNo],
         apiImpl: this,
       ),
     );
   }
 
   TaskConstMeta get kCrateApiOyunOyunOlcumDurdurConstMeta =>
-      const TaskConstMeta(debugName: "oyun_olcum_durdur", argNames: []);
+      const TaskConstMeta(
+        debugName: "oyun_olcum_durdur",
+        argNames: ["oturumNo"],
+      );
 
   @override
   Future<void> crateApiOyunSunshineBaslat() {

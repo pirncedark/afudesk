@@ -64,6 +64,7 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
   final _form = GlobalKey<FormState>();
   bool _gorunur = true;
   Stream<int?>? _rtt;
+  Stream<int?>? _verilenOlcum;
   // Ölçüm oturumu: dispose yalnız kendi başlattığı ölçümü durdurur.
   static int _olcumSayaci = 0;
   int _olcumOturumu = 0;
@@ -87,17 +88,30 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
       // Ayar okunamazsa gösterge açık kalır.
     }
     if (!mounted) return;
+    if (_gorunur) _olcumuAc();
     setState(() {});
+  }
+
+  /// Ölçüm yalnız gösterge görünürken çalışır.
+  void _olcumuAc() {
+    if (_rtt != null) return;
     if (widget.olcum != null) {
-      _rtt = widget.olcum!.asBroadcastStream();
+      _rtt = _verilenOlcum ??= widget.olcum!.asBroadcastStream();
     } else if (_windows) {
       _olcumOturumu = ++_olcumSayaci;
       _rtt = oyun
-          .oyunOlcum(hedef: widget.hedef)
+          .oyunOlcum(hedef: widget.hedef, oturumNo: _olcumOturumu)
           .map<int?>((o) => o.rttMs)
           .asBroadcastStream();
     }
-    if (mounted) setState(() {});
+  }
+
+  void _olcumuKapat() {
+    if (widget.olcum == null && _windows && _olcumOturumu != 0) {
+      oyun.oyunOlcumDurdur(oturumNo: _olcumOturumu).catchError((_) {});
+    }
+    _olcumOturumu = 0;
+    _rtt = null;
   }
 
   /// Ctrl+F: metin alanı odaktayken çalışmaz.
@@ -107,7 +121,14 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
       null;
 
   void _gostergeyiDegistir() {
-    setState(() => _gorunur = !_gorunur);
+    setState(() {
+      _gorunur = !_gorunur;
+      if (_gorunur) {
+        _olcumuAc();
+      } else {
+        _olcumuKapat();
+      }
+    });
     _yaz('oyunOlcumGorunur', _gorunur ? '1' : '0').catchError((_) {});
   }
 
@@ -219,9 +240,7 @@ class _OyunModuDurum extends State<OyunModuSayfasi>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    if (widget.olcum == null && _windows && _olcumOturumu == _olcumSayaci) {
-      oyun.oyunOlcumDurdur().catchError((_) {});
-    }
+    _olcumuKapat();
     _en.dispose();
     _boy.dispose();
     _mbps.dispose();
