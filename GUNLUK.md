@@ -20,3 +20,4 @@
 2026-12-01 · AfuDesk: kopuk sonrası Yeniden bağlan (host devam penceresi) + Bağlantıyı kes cam stil · commit yerel, push yok
 2026-12-01 · AfuDesk 4. tur: 6 bulgu (kanıt nonce, android_sessiz, yenileme birleştirme, istemci sınırı, release env, yerel IP) · commit
 2026-12-02 · AfuDesk Windows başlık+üst bant birleştirildi (native NCCALCSIZE + afudesk/pencere) · feature/game-mode commit
+2026-12-02 · AfuDesk 5. tur tarama: oturum nesli/duraklat BEKLEYEN, init_app temizlik, android_sessiz Türkçe mesaj · commit sonrası bkz git log

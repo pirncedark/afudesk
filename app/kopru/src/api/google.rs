@@ -345,6 +345,17 @@ pub async fn google_islem(islem: String, veri: String) -> Result<String> {
         .map_err(guvenli_islem_hatasi)
 }
 
+/// A new Flutter engine (Android relaunch) starts in the same process: drop the
+/// account, pending sign-in and watcher left behind by the previous engine.
+pub(super) fn onceki_motor_durumunu_temizle() {
+    BEKLEYEN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let g = HESAP.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(g) = g {
+        google_baglanti::kapat(&g.cihaz.host);
+    }
+    afudesk::izleyici_kapat();
+}
+
 async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
     let _islem = ISLEM.lock().await;
     match islem {
@@ -361,6 +372,9 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
             kalici_yenile(oturum_sec(onceki, k)).await
         }
         "duraklat" => {
+            // A renewal in flight must not complete after the pause and
+            // re-open access.
+            BEKLEYEN.lock().unwrap().take();
             let g = HESAP.lock().unwrap().take();
             if let Some(g) = &g {
                 google_baglanti::kapat(&g.cihaz.host);
@@ -610,6 +624,28 @@ pub(super) async fn etkin_hesap() -> Result<Arc<Erisim>> {
 mod tests {
     use super::*;
     use afudesk_core::google::Dogrulayici;
+
+    fn sahte_bekleyen() {
+        let g = Giris::yeni("id.apps.googleusercontent.com", 1, "h", "v").unwrap();
+        *BEKLEYEN.lock().unwrap() = Some((Bekleyen::Android(g), vec![]));
+    }
+
+    #[tokio::test]
+    async fn duraklat_bekleyen_girisi_temizler() {
+        sahte_bekleyen();
+        islem_yap("duraklat", "").await.unwrap();
+        assert!(BEKLEYEN.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn onceki_motor_durumu_iki_kez_temizlenebilir() {
+        sahte_bekleyen();
+        onceki_motor_durumunu_temizle();
+        assert!(BEKLEYEN.lock().unwrap().is_none());
+        assert!(HESAP.lock().unwrap().is_none());
+        onceki_motor_durumunu_temizle();
+        assert!(HESAP.lock().unwrap().is_none());
+    }
 
     #[test]
     fn bozuk_kasa_google_iptali_sayilmaz() {

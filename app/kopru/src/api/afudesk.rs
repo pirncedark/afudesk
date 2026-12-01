@@ -956,6 +956,8 @@ fn izleyici_kilidi() -> std::sync::MutexGuard<'static, Option<Arc<izleyici::Izle
 #[flutter_rust_bridge::frb(init)]
 pub fn init_app() {
     flutter_rust_bridge::setup_default_user_utils();
+    // Android keeps the process alive after the engine is destroyed.
+    super::google::onceki_motor_durumunu_temizle();
 }
 
 #[flutter_rust_bridge::frb(sync)]

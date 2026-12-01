@@ -231,4 +231,46 @@ void main() {
     expect(islemler.last, 'cikis');
     expect(kesildi, 1);
   });
+
+  test('yenileme uçuştayken çıkış yapılırsa oturum dirilmez', () async {
+    final ops = <String>[];
+    final kapi = Completer<void>();
+    final s = sessizServis(ops, (_) => const Stream.empty(), yenilemeKapisi: kapi);
+    addTearDown(s.dispose);
+    await s.girisYap();
+    final liste = s.bilgisayarlarim().then<Object?>((_) => null, onError: (Object e) => e);
+    await Future<void>.delayed(Duration.zero);
+    await s.cikisYap();
+    kapi.complete();
+    await liste;
+    expect(s.hesap, isNull);
+    expect(ops.where((o) => o == 'liste').length, 1);
+  });
+
+  test('kurtarılamayan android_sessiz kullanıcıya Türkçe mesaj olarak gider', () async {
+    final s = GercekHesapServisi(
+      islem: (op, data) async {
+        if (op == 'androidYenile') throw StateError('yenilenemedi');
+        if (op == 'liste') return '[{"id":"ev","ad":"Ev","cevrimici":true}]';
+        return op == 'baslat' ? '{"nonce":"n"}' : '{"ad":"Google hesabın"}';
+      },
+      googleBaglan: (_) =>
+          Stream.value(IzleyiciOlay('hata', metin: 'android_sessiz')),
+      kes: () async {},
+      hostOlaylari: const Stream.empty(),
+      platformGirisi: (nonce, {bool sessiz = false}) async => {'idToken': 'x'},
+      tarayiciAc: (_) async => true,
+    );
+    addTearDown(s.dispose);
+    await s.girisYap();
+    final metinler = <String>[];
+    StreamSubscription<IzleyiciOlay>? abone;
+    s.oturumAc = (cihaz, ac, {required terminalleBasla}) {
+      abone = ac().listen((o) => metinler.add(o.metin));
+    };
+    await s.baglan('ev');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(metinler, [GercekHesapServisi.sessizYenilemeHatasi]);
+    await abone!.cancel();
+  });
 }

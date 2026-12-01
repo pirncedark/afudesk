@@ -150,12 +150,16 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   /// Runs a Drive/Google call; if Rust needs the Android silent grant first,
   /// renews through Kotlin once and repeats the call.
   Future<T> _taze<T>(Future<T> Function() cagri) async {
+    final nesil = _oturumNesli;
     try {
       return await cagri();
     } catch (err) {
       if (!'$err'.contains('android_sessiz') || _hesap == null) rethrow;
       final identity = await _androidYenile();
-      await _kimligiAl(identity);
+      await _kimligiAl(identity, nesil);
+      if (!_oturumGecerli(nesil)) {
+        throw const HesapHatasi('Oturum kapandı.');
+      }
       return await cagri();
     }
   }
@@ -191,15 +195,23 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     return sonuc;
   }
 
-  Future<void> _kimligiAl(Map identity) async {
-    final nesil = _oturumNesli;
+  static const sessizYenilemeHatasi =
+      'Google oturumu yenilenemedi. Hesap sayfasından yeniden giriş yap.';
+
+  bool _oturumGecerli(int nesil) =>
+      nesil == _oturumNesli && !_duraklatildi && !_kapali;
+
+  /// [nesil] must be captured before the renewal started: a sign-out during the
+  /// flight must not let the late result revive the session.
+  Future<void> _kimligiAl(Map identity, int nesil) async {
+    if (!_oturumGecerli(nesil)) return;
     final oturum = identity['oturum'];
     if (oturum is String && kasa != null) {
       await _kasada(() async {
-        if (!_kapali && nesil == _oturumNesli) await kasa!.yaz(oturum);
+        if (_oturumGecerli(nesil)) await kasa!.yaz(oturum);
       });
     }
-    if (_kapali || nesil != _oturumNesli) return;
+    if (!_oturumGecerli(nesil)) return;
     _hesap = Hesap(
       eposta: identity['eposta'] as String? ?? '',
       ad: identity['ad'] as String? ?? 'Google hesabın',
@@ -235,7 +247,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       }
       etkinlesti = true;
       if (nesil != _oturumNesli || _kapali) return;
-      await _kimligiAl(identity);
+      await _kimligiAl(identity, nesil);
     } catch (e) {
       if (_kapali || nesil != _oturumNesli) return;
       // A failed silent sign-in must not leave the pending transaction locked.
@@ -306,7 +318,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       asama = 'tamamla';
       final identity = await _cagir('tamamla', data) as Map;
       if (nesil != _oturumNesli || _kapali) return;
-      await _kimligiAl(identity);
+      await _kimligiAl(identity, nesil);
     } catch (hata) {
       final tani = GoogleHatasi.cevir(hata, asama: asama);
       // Diagnostics must not delay cancellation or keep the UI busy on failure.
@@ -349,7 +361,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       }
       if (_kapali || nesil != _oturumNesli) return;
       if (identity is Map && identity['ad'] is String) {
-        await _kimligiAl(identity);
+        await _kimligiAl(identity, nesil);
       } else {
         durum = null;
         _saatBaslat();
@@ -383,9 +395,11 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   /// Silent renewal for a dropped connect stream; false when it could not run.
   Future<bool> _sessizTazele() async {
     if (_hesap == null) return false;
+    final nesil = _oturumNesli;
     try {
-      await _kimligiAl(await _androidYenile());
-      return true;
+      final identity = await _androidYenile();
+      await _kimligiAl(identity, nesil);
+      return _oturumGecerli(nesil);
     } catch (_) {
       return false;
     }
@@ -442,7 +456,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
         while (nesil == _baglantiNesli && !_kapali) {
           var tekrar = false, sessizTekrar = false;
           try {
-            await for (final o in googleBaglan(cihaz.id)) {
+            await for (var o in googleBaglan(cihaz.id)) {
               if (nesil != _baglantiNesli || _kapali) {
                 if (_giden == null) yield o;
                 return;
@@ -457,6 +471,9 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
                   break;
                 }
               }
+              if (o.tur == 'hata' && o.metin.contains('android_sessiz')) {
+                o = IzleyiciOlay('hata', metin: sessizYenilemeHatasi);
+              }
               if (o.tur == 'yeniden') {
                 // Stop the core's longer resume loop; this account stream owns
                 // exactly three fresh connection attempts with 1/2/4s waits.
@@ -468,8 +485,12 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
                 tekrar = true;
                 break;
               }
-              if (o.tur == 'istatistik') deneme = 0;
+              if (o.tur == 'istatistik') {
+                deneme = 0;
+                sessizDenendi = false;
+              }
               if (o.tur == 'kabul') {
+                sessizDenendi = false;
                 sonBaglanmaSuresi ??= saat.elapsed;
                 _giden = cihaz;
                 _yayinla();
@@ -488,7 +509,12 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
               if (await _sessizTazele()) sessizTekrar = true;
             }
             if (!sessizTekrar) {
-              if (deneme == 0) rethrow;
+              if (deneme == 0) {
+                if ('$err'.contains('android_sessiz')) {
+                  throw const HesapHatasi(sessizYenilemeHatasi);
+                }
+                rethrow;
+              }
               tekrar = true;
             }
           }
