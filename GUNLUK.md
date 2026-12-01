@@ -5,3 +5,4 @@
 2026-11-30 · geri çıkınca tekrar bağlanamama düzeltildi + kabul testleri geçti · v1.10.23 yayında
 2026-12-01 · masaüstü AfuDeskLauncher kök neden düzeltmesi (gerçek JSON ayrıştırıcı, açılış + 30 dk periyodik güncelleme, yedekli/rollback kurulum, otomatik yeniden açılış, release.yml Windows paketine launcher dahil) · fix/masaustu-guncelleme (launcher 16/16, guncelleme_test 19/19)
 2026-12-01 · WGC on_closed/xcap yedeği, zehirli kilit kurtarma, MTA spawn_blocking cable_var, ölü mikrofon işçisi temizliği · 216/216 Rust testi geçti
+2026-12-01 · host KOD_ACIK, FIFO girdi kuyruğu, RustMotor dispose/teardown, Android mikrofon/pano/cache düzeltmeleri · cargo 17/17, flutter 236/236, kotlin ok (tek commit, push yok)

@@ -8,10 +8,11 @@ use afudesk_core::{
     protokol::{FareTusu, Girdi, Izinler, Kontrol},
 };
 use std::{
+    future::Future,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, LazyLock, Mutex, OnceLock,
     },
 };
 
@@ -37,6 +38,9 @@ static IZLEYICI_KOL_IZNI: AtomicBool = AtomicBool::new(false);
 static IZLEYICI_KOL_SIRASI: AtomicU32 = AtomicU32::new(0);
 /// Kalıcı cihaz kimliği + kayıtlı cihazlar klasörü (Dart uygulama destek klasörünü verir).
 static VERI: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// "Bağlantı ver" ekranı açık mı? Host henüz kurulmadan gelen `host_kod_ac` kaybolmasın diye
+/// bayrak burada tutulur; host kurulunca uygulanır.
+static KOD_ACIK: AtomicBool = AtomicBool::new(false);
 
 /// Uygulama açılışında çağrılır: kimlik ve kayıtlı cihazlar bu klasörde saklanır.
 #[flutter_rust_bridge::frb(sync)]
@@ -316,6 +320,7 @@ pub fn host_baslat(ad: String, parola: String, upnp: bool, olaylar: StreamSink<H
         Arc::new(afudesk_core::platform::masaustu::Gercek);
     #[cfg(not(target_os = "android"))]
     {
+        let baslangic_kod_acik = KOD_ACIK.load(Ordering::SeqCst);
         let ayar = HostAyar {
             ad,
             upnp,
@@ -323,7 +328,7 @@ pub fn host_baslat(ad: String, parola: String, upnp: bool, olaylar: StreamSink<H
             yalniz_yerel: false,
             dosya_klasoru: None,
             veri_klasoru: veri(),
-            kod_acik: false,
+            kod_acik: baslangic_kod_acik,
         };
         let mut h = match rt().block_on(host::baslat(ayar, fab)) {
             Ok(h) => h,
@@ -331,7 +336,15 @@ pub fn host_baslat(ad: String, parola: String, upnp: bool, olaylar: StreamSink<H
         };
         let mut alici = std::mem::replace(&mut h.olaylar, tokio::sync::mpsc::channel(1).1);
         let tx = h.komut_gonderici();
-        *HOST.lock().unwrap() = Some((h, tx));
+        {
+            // Bayrak HOST kilidi altında uygulanır: arada gelen host_kod_ac da aynı kilidi bekler.
+            let mut kilit = HOST.lock().unwrap();
+            let guncel = KOD_ACIK.load(Ordering::SeqCst);
+            if guncel != baslangic_kod_acik {
+                h.kod_ac(guncel);
+            }
+            *kilit = Some((h, tx));
+        }
         rt().spawn(async move {
             while let Some(o) = alici.recv().await {
                 if olaylar.add(host_dto(o)).is_err() {
@@ -371,7 +384,9 @@ pub fn host_kes() {
 /// "Bağlantı ver" ekranı açılınca true, kapanınca false: kod yalnız ekran açıkken geçerli.
 #[flutter_rust_bridge::frb(sync)]
 pub fn host_kod_ac(acik: bool) {
-    if let Some((h, _)) = HOST.lock().unwrap().as_ref() {
+    let kilit = HOST.lock().unwrap();
+    KOD_ACIK.store(acik, Ordering::SeqCst);
+    if let Some((h, _)) = kilit.as_ref() {
         h.kod_ac(acik);
     }
 }
@@ -635,9 +650,7 @@ pub fn izleyici_girdi(g: GirdiOlayi) {
         return;
     };
     if let Some(komut) = terminal_komutu(&g) {
-        rt().spawn(async move {
-            let _ = iz.terminal_komut(komut).await;
-        });
+        let _ = GIRDI_KUYRUGU.send((iz, GirdiIsi::Terminal(komut)));
         return;
     }
     let girdi = match g.tur.as_str() {
@@ -665,8 +678,43 @@ pub fn izleyici_girdi(g: GirdiOlayi) {
         "ses_kapat" => Girdi::SesKapat,
         _ => return,
     };
-    rt().spawn(async move { iz.gonder(girdi).await });
+    let _ = GIRDI_KUYRUGU.send((iz, GirdiIsi::Girdi(girdi)));
 }
+
+enum GirdiIsi {
+    Girdi(Girdi),
+    Terminal(Kontrol),
+}
+
+type GirdiGonderici = tokio::sync::mpsc::UnboundedSender<(Arc<izleyici::Izleyici>, GirdiIsi)>;
+
+fn girdi_kuyrugu_kur<T: Send + 'static, F, Fut>(
+    mut isleyici: F,
+) -> tokio::sync::mpsc::UnboundedSender<T>
+where
+    F: FnMut(T) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<T>();
+    rt().spawn(async move {
+        while let Some(oge) = rx.recv().await {
+            isleyici(oge).await;
+        }
+    });
+    tx
+}
+
+/// Tek FIFO kuyruk + tek gönderici görev: girdiler (tuş bas/bırak dahil) geliş sırasıyla gider.
+static GIRDI_KUYRUGU: LazyLock<GirdiGonderici> = LazyLock::new(|| {
+    girdi_kuyrugu_kur(|(iz, is): (Arc<izleyici::Izleyici>, GirdiIsi)| async move {
+        match is {
+            GirdiIsi::Girdi(g) => iz.gonder(g).await,
+            GirdiIsi::Terminal(k) => {
+                let _ = iz.terminal_komut(k).await;
+            }
+        }
+    })
+});
 
 /// Mevcut DTO kullanılır; terminal komutları Girdi olarak karşıya gönderilmez.
 fn terminal_komutu(g: &GirdiOlayi) -> Option<Kontrol> {
@@ -759,6 +807,41 @@ mod terminal_testleri {
             ..Default::default()
         })
         .is_none());
+    }
+
+    #[test]
+    fn host_kod_ac_host_kurulmadan_bayragi_tutar() {
+        KOD_ACIK.store(false, Ordering::SeqCst);
+        host_kod_ac(true);
+        assert!(KOD_ACIK.load(Ordering::SeqCst));
+        host_kod_ac(false);
+        assert!(!KOD_ACIK.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn girdi_kuyrugu_fifo_sirasini_korur() {
+        let (sonuc_tx, sonuc_rx) = std::sync::mpsc::channel();
+        let tx = girdi_kuyrugu_kur(move |(id, gecikme_ms): (usize, u64)| {
+            let sonuc_tx = sonuc_tx.clone();
+            async move {
+                if gecikme_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(gecikme_ms)).await;
+                }
+                let _ = sonuc_tx.send(id);
+            }
+        });
+        for i in 0..20 {
+            let gecikme = if i % 2 == 0 { 5 } else { 0 };
+            tx.send((i, gecikme)).unwrap();
+        }
+        let sira: Vec<usize> = (0..20)
+            .map(|_| {
+                sonuc_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("kuyruk tamamlanmadi")
+            })
+            .collect();
+        assert_eq!(sira, (0..20).collect::<Vec<_>>());
     }
 }
 

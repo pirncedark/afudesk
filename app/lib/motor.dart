@@ -220,17 +220,31 @@ class RustMotor implements Motor {
   String cihazAdi() => rust.cihazAdi();
 
   final _hostOlay = StreamController<HostOlay>.broadcast();
+  StreamSubscription<rust.HostOlayi>? _hostAbonelik;
   HostOlay? _sonHazir, _bagli;
   bool _arkaPlan = false;
+
+  /// Host akışı aboneliğini iptal eder ve olay denetleyicisini kapatır.
+  Future<void> dispose() async {
+    _arkaPlan = false;
+    final abonelik = _hostAbonelik;
+    _hostAbonelik = null;
+    await abonelik?.cancel();
+    if (!_hostOlay.isClosed) {
+      await _hostOlay.close();
+    }
+  }
 
   @override
   Stream<HostOlay> get hostOlaylari => _hostOlay.stream;
 
   @override
   void arkaPlanBaslat() {
-    if (_arkaPlan || !baglantiVerilebilir) return;
+    if (_arkaPlan || !baglantiVerilebilir || _hostOlay.isClosed) return;
     _arkaPlan = true;
-    rust.hostBaslat(ad: cihazAdi(), parola: '', upnp: true).listen((o) {
+    // "Tekrar dene": önceki (hata vermiş) akışın aboneliği bırakılmasın.
+    unawaited(_hostAbonelik?.cancel());
+    _hostAbonelik = rust.hostBaslat(ad: cihazAdi(), parola: '', upnp: true).listen((o) {
       final h = HostOlay(
         o.tur,
         kod: o.kod,
@@ -257,7 +271,7 @@ class RustMotor implements Motor {
           _bagli = null;
           _arkaPlan = false;
       }
-      _hostOlay.add(h);
+      if (!_hostOlay.isClosed) _hostOlay.add(h);
     });
   }
 
