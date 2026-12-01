@@ -41,6 +41,21 @@ static VERI: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// "Bağlantı ver" ekranı açık mı? Host henüz kurulmadan gelen `host_kod_ac` kaybolmasın diye
 /// bayrak burada tutulur; host kurulunca uygulanır.
 static KOD_ACIK: AtomicBool = AtomicBool::new(false);
+/// `host_baslat` çağrılarını seri yapar: eşzamanlı iki başlatma ilk Host'u sessizce düşürmesin.
+static HOST_BASLAT_KILIT: Mutex<()> = Mutex::new(());
+/// Gönderilmeyi bekleyen ses karesi sayısı; kopuk bağlantıda bellek birikmesin.
+static SES_BEKLEYEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const SES_BEKLEYEN_SINIR: usize = 50;
+const GIRDI_GONDER_ZAMAN_ASIMI: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Ses karesi kuyruğa girebilir mi? Sınır dolunca kare düşer (tuş/fare etkilenmez).
+fn ses_yer_ayir(bekleyen: &std::sync::atomic::AtomicUsize) -> bool {
+    bekleyen
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            (n < SES_BEKLEYEN_SINIR).then_some(n + 1)
+        })
+        .is_ok()
+}
 
 /// Uygulama açılışında çağrılır: kimlik ve kayıtlı cihazlar bu klasörde saklanır.
 #[flutter_rust_bridge::frb(sync)]
@@ -298,7 +313,8 @@ pub fn surum() -> String {
 /// Uygulama açıkken arka planda çalışan host'u başlatır (kayıtlı cihazlar onayla bağlanabilir);
 /// kodla bağlantı `host_kod_ac(true)` ile ("Bağlantı ver" ekranı) açılır. Önceki host durdurulur.
 pub fn host_baslat(ad: String, parola: String, upnp: bool, olaylar: StreamSink<HostOlayi>) {
-    host_durdur();
+    let _seri = HOST_BASLAT_KILIT.lock().unwrap_or_else(|e| e.into_inner());
+    host_durdur_ic();
     let hata = |olaylar: &StreamSink<HostOlayi>, m: String| {
         let _ = olaylar.add(HostOlayi {
             tur: "hata".into(),
@@ -392,8 +408,16 @@ pub fn host_kod_ac(acik: bool) {
 }
 
 pub fn host_durdur() {
-    // Host düşürülünce Drop durdurma sinyalini gönderir.
-    if let Some((mut h, _)) = HOST.lock().unwrap().take() {
+    host_durdur_ic();
+    // Host yokken kod açık kalmasın: sonraki host kapalı kodla başlasın.
+    KOD_ACIK.store(false, Ordering::SeqCst);
+}
+
+/// Bayrağa dokunmadan host'u durdurur (`host_baslat` kendi başlangıç bayrağını korur).
+pub(super) fn host_durdur_ic() {
+    // Kilit durdur() süresince tutulmaz.
+    let eski = HOST.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some((mut h, _)) = eski {
         h.durdur();
     }
 }
@@ -674,7 +698,12 @@ pub fn izleyici_girdi(g: GirdiOlayi) {
         },
         "metin" => Girdi::Metin(g.metin),
         "ses_ac" => Girdi::SesAc,
-        "ses" if g.veri.len() == 640 => Girdi::Ses(g.veri),
+        "ses" if g.veri.len() == 640 => {
+            if !ses_yer_ayir(&SES_BEKLEYEN) {
+                return;
+            }
+            Girdi::Ses(g.veri)
+        }
         "ses_kapat" => Girdi::SesKapat,
         _ => return,
     };
@@ -708,7 +737,13 @@ where
 static GIRDI_KUYRUGU: LazyLock<GirdiGonderici> = LazyLock::new(|| {
     girdi_kuyrugu_kur(|(iz, is): (Arc<izleyici::Izleyici>, GirdiIsi)| async move {
         match is {
-            GirdiIsi::Girdi(g) => iz.gonder(g).await,
+            GirdiIsi::Girdi(g) => {
+                let ses = matches!(g, Girdi::Ses(_));
+                let _ = tokio::time::timeout(GIRDI_GONDER_ZAMAN_ASIMI, iz.gonder(g)).await;
+                if ses {
+                    SES_BEKLEYEN.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
             GirdiIsi::Terminal(k) => {
                 let _ = iz.terminal_komut(k).await;
             }
@@ -816,6 +851,21 @@ mod terminal_testleri {
         assert!(KOD_ACIK.load(Ordering::SeqCst));
         host_kod_ac(false);
         assert!(!KOD_ACIK.load(Ordering::SeqCst));
+        // host_durdur de bayrağı sıfırlar (paylaşılan statik: aynı testte).
+        host_kod_ac(true);
+        host_durdur();
+        assert!(!KOD_ACIK.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn ses_kuyrugu_sinirlidir() {
+        let sayac = std::sync::atomic::AtomicUsize::new(0);
+        for _ in 0..SES_BEKLEYEN_SINIR {
+            assert!(ses_yer_ayir(&sayac));
+        }
+        assert!(!ses_yer_ayir(&sayac));
+        sayac.fetch_sub(1, Ordering::SeqCst);
+        assert!(ses_yer_ayir(&sayac));
     }
 
     #[test]

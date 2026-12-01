@@ -9,19 +9,26 @@ void main() {
   late GercekHesapServisi servis;
   late List<String> islemler;
   late int kesildi;
+  late int izleyiciKesildi;
+  Completer<void>? listeKapisi;
 
   setUp(() {
     host = StreamController<HostOlay>.broadcast(sync: true);
     viewer = StreamController<IzleyiciOlay>();
     islemler = [];
     kesildi = 0;
+    izleyiciKesildi = 0;
+    listeKapisi = null;
     servis = GercekHesapServisi(
       islem: (op, data) async {
         islemler.add(op);
         return switch (op) {
           'baslat' => '{"url":"https://accounts.google.com/"}',
           'tamamla' => '{"ad":"Google hesabın"}',
-          'liste' => '[{"id":"ev","ad":"Ev","cevrimici":true}]',
+          'liste' => await () async {
+            await listeKapisi?.future;
+            return '[{"id":"ev","ad":"Ev","cevrimici":true}]';
+          }(),
           _ => '{}',
         };
       },
@@ -31,6 +38,9 @@ void main() {
       },
       kes: () async {
         kesildi++;
+      },
+      izleyiciKes: () async {
+        izleyiciKesildi++;
       },
       hostOlaylari: host.stream,
       platformGirisi: (nonce, {bool sessiz = false}) async =>
@@ -81,6 +91,32 @@ void main() {
       await subscription!.cancel();
     },
   );
+
+  test('otomatik yeniden denemede yalnız giden izleyici kapatılır', () async {
+    await servis.girisYap();
+    StreamSubscription<IzleyiciOlay>? subscription;
+    servis.oturumAc = (cihaz, ac, {required terminalleBasla}) {
+      subscription = ac().listen((_) {});
+    };
+    await servis.baglan('ev');
+    viewer.add(IzleyiciOlay('yeniden'));
+    await Future<void>.delayed(Duration.zero);
+    expect(izleyiciKesildi, 1);
+    expect(kesildi, 0, reason: 'gelen bağlantı (host) düşürülmemeli');
+    await subscription!.cancel();
+  });
+
+  test('bilgisayar listesi beklenirken çıkış yapılırsa bağlantı kurulmaz', () async {
+    await servis.girisYap();
+    var acildi = false;
+    servis.oturumAc = (cihaz, ac, {required terminalleBasla}) => acildi = true;
+    listeKapisi = Completer<void>();
+    final baglanma = servis.baglan('ev');
+    await servis.cikisYap();
+    listeKapisi!.complete();
+    await baglanma;
+    expect(acildi, isFalse);
+  });
 
   test('çıkış çekirdek yetkisini kaldırır ve bağlantıyı keser', () async {
     await servis.girisYap();
