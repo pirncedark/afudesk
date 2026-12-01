@@ -1,4 +1,5 @@
 import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 
 import 'guncelleme.dart';
@@ -63,9 +64,10 @@ Future<void> temaModuAyarla(ThemeMode mod) async {
 bool hareketAzaltMi(BuildContext context) {
   final media = MediaQuery.maybeDisableAnimationsOf(context);
   if (media != null) return media;
-  return View.maybeOf(
-        context,
-      )?.platformDispatcher.accessibilityFeatures.disableAnimations ??
+  return View.maybeOf(context)
+          ?.platformDispatcher
+          .accessibilityFeatures
+          .disableAnimations ??
       false;
 }
 
@@ -248,7 +250,11 @@ class GloryCamTemasi extends ThemeExtension<GloryCamTemasi> {
       golgeRenk: Color.lerp(golgeRenk, other.golgeRenk, t)!,
       vurguGolgeRenk: Color.lerp(vurguGolgeRenk, other.vurguGolgeRenk, t)!,
       bulaniklik: ui.lerpDouble(bulaniklik, other.bulaniklik, t)!,
-      yuzenBulaniklik: ui.lerpDouble(yuzenBulaniklik, other.yuzenBulaniklik, t)!,
+      yuzenBulaniklik: ui.lerpDouble(
+        yuzenBulaniklik,
+        other.yuzenBulaniklik,
+        t,
+      )!,
     );
   }
 }
@@ -433,9 +439,7 @@ ThemeData _ortakTema({
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
     ),
-    progressIndicatorTheme: const ProgressIndicatorThemeData(
-      color: Renk.vurgu,
-    ),
+    progressIndicatorTheme: const ProgressIndicatorThemeData(color: Renk.vurgu),
     switchTheme: SwitchThemeData(
       materialTapTargetSize: MaterialTapTargetSize.padded,
       thumbColor: WidgetStateProperty.resolveWith(
@@ -464,8 +468,11 @@ ThemeData afuAcikTema() =>
     _ortakTema(brightness: Brightness.light, cam: GloryCamTemasi.acik);
 
 final Map<double, ui.ImageFilter> _bulaniklikOnbellek = {};
-ui.ImageFilter _bulaniklikFiltresi(double sigma) => _bulaniklikOnbellek
-    .putIfAbsent(sigma, () => ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma));
+ui.ImageFilter _bulaniklikFiltresi(double sigma) =>
+    _bulaniklikOnbellek.putIfAbsent(
+      sigma,
+      () => ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+    );
 
 final Map<Object, ui.Shader> _shaderOnbellek = {};
 ui.Shader _shaderAl(Object anahtar, ui.Shader Function() uret) {
@@ -516,7 +523,14 @@ class _ZeminRessami extends CustomPainter {
     if (yaricap <= 1) return;
     final merkez = Offset(size.width * 0.5, size.height * 0.04);
     final shader = _shaderAl(
-      ('zemin', size.width.round(), size.height.round(), zemin, ustIsik, altIsik),
+      (
+        'zemin',
+        size.width.round(),
+        size.height.round(),
+        zemin,
+        ustIsik,
+        altIsik,
+      ),
       () => ui.Gradient.radial(
         merkez,
         yaricap,
@@ -531,6 +545,7 @@ class _ZeminRessami extends CustomPainter {
   bool shouldRepaint(_ZeminRessami old) =>
       old.zemin != zemin || old.ustIsik != ustIsik || old.altIsik != altIsik;
 }
+
 /// Ortak iki katmanlı Apple Liquid Glass bileşeni:
 /// - [CamSeviye.arka] (Katman 1: kart, panel, sheet, AppBar): yüksek sigma BackdropFilter,
 ///   koyu tint, üst-sol parlak alt-sağ sönük gradyan kenar, iç üst parlama.
@@ -553,6 +568,9 @@ class CamKatman extends StatelessWidget {
   final double? genislik;
   final double? yukseklik;
 
+  /// Canlı uzak görüntü üstünde: arka plan bulanıklığı yok, sabit yarı saydam cam dolgu (performans).
+  final bool bulaniksiz;
+
   const CamKatman({
     super.key,
     required this.child,
@@ -570,6 +588,7 @@ class CamKatman extends StatelessWidget {
     this.vurguKenar,
     this.genislik,
     this.yukseklik,
+    this.bulaniksiz = false,
   });
 
   /// Katman 1: Arka cam (kart, panel, alt sayfa/sheet, AppBar).
@@ -588,7 +607,8 @@ class CamKatman extends StatelessWidget {
     this.vurguKenar,
     this.genislik,
     this.yukseklik,
-  }) : seviye = CamSeviye.arka,
+  }) : bulaniksiz = false,
+       seviye = CamSeviye.arka,
        daire = false;
 
   /// Katman 2: Yüzen cam (düğme, hap çubuk, çip, uzak ekran üstü araç çubuğu).
@@ -608,6 +628,7 @@ class CamKatman extends StatelessWidget {
     this.vurguKenar,
     this.genislik,
     this.yukseklik,
+    this.bulaniksiz = false,
   }) : seviye = CamSeviye.yuzen;
 
   @override
@@ -666,31 +687,31 @@ class CamKatman extends StatelessWidget {
         ? Renk.vurguAcik.withValues(alpha: 0.34)
         : (yuzen ? cam.katman2Ust.withValues(alpha: 0.24) : cam.katman2Ust);
 
-    final icerik = BackdropFilter(
-      filter: _bulaniklikFiltresi(sigma),
-      child: CustomPaint(
-        painter: _CamArkaRessami(
-          tabanRenk: tabanTint,
-          ustSolIsik: icUstRenk,
-          altSagIsik: cam.katman2Alt,
-          yaricap: yaricap,
-          daire: daire,
-          kenarCubugu: kenarCubugu,
-        ),
-        foregroundPainter: _CamKenarRessami(
-          ustSolRenk: ustSolKenar,
-          altSagRenk: altSagKenar,
-          icIsikRenk: ustParlama,
-          yaricap: yaricap,
-          kalinlik: yuzen ? 1.45 : 1.15,
-          daire: daire,
-          kenarCubugu: kenarCubugu,
-          ustKenar: ustKenar,
-          altKenar: altKenar,
-        ),
-        child: Material(type: MaterialType.transparency, child: govde),
+    final cizim = CustomPaint(
+      painter: _CamArkaRessami(
+        tabanRenk: tabanTint,
+        ustSolIsik: icUstRenk,
+        altSagIsik: cam.katman2Alt,
+        yaricap: yaricap,
+        daire: daire,
+        kenarCubugu: kenarCubugu,
       ),
+      foregroundPainter: _CamKenarRessami(
+        ustSolRenk: ustSolKenar,
+        altSagRenk: altSagKenar,
+        icIsikRenk: ustParlama,
+        yaricap: yaricap,
+        kalinlik: yuzen ? 1.45 : 1.15,
+        daire: daire,
+        kenarCubugu: kenarCubugu,
+        ustKenar: ustKenar,
+        altKenar: altKenar,
+      ),
+      child: Material(type: MaterialType.transparency, child: govde),
     );
+    final Widget icerik = bulaniksiz
+        ? cizim
+        : BackdropFilter(filter: _bulaniklikFiltresi(sigma), child: cizim);
 
     Widget sarili = daire
         ? ClipOval(child: icerik)
@@ -863,11 +884,10 @@ class _CamArkaRessami extends CustomPainter {
     final altRenk = Color.alphaBlend(altSagIsik, tabanRenk);
     final shader = _shaderAl(
       ('arka', size.width.round(), size.height.round(), ustRenk, altRenk),
-      () => ui.Gradient.linear(
-        Offset.zero,
-        Offset(size.width, size.height),
-        [ustRenk, altRenk],
-      ),
+      () => ui.Gradient.linear(Offset.zero, Offset(size.width, size.height), [
+        ustRenk,
+        altRenk,
+      ]),
     );
     final boya = Paint()..shader = shader;
     if (daire) {

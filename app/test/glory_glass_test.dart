@@ -32,28 +32,31 @@ void main() {
   });
 
   group('Glory Glass tema ve CamKatman', () {
-    test('koyu ve acik tema #FFC800, yuksek sigma ve 48dp dokunma alani saglar', () {
-      final koyu = afuTema();
-      final acik = afuAcikTema();
-      expect(koyu.brightness, Brightness.dark);
-      expect(acik.brightness, Brightness.light);
-      expect(koyu.colorScheme.primary, Renk.vurgu);
-      expect(acik.colorScheme.primary, Renk.vurgu);
-      final koyuCam = koyu.extension<GloryCamTemasi>()!;
-      final acikCam = acik.extension<GloryCamTemasi>()!;
-      expect(koyuCam.bulaniklik, greaterThanOrEqualTo(20));
-      expect(koyuCam.yuzenBulaniklik, greaterThan(koyuCam.bulaniklik));
-      expect(acikCam.bulaniklik, greaterThanOrEqualTo(20));
-      expect(koyu.materialTapTargetSize, MaterialTapTargetSize.padded);
-      for (final stil in [
-        koyu.filledButtonTheme.style,
-        koyu.outlinedButtonTheme.style,
-        koyu.textButtonTheme.style,
-        koyu.iconButtonTheme.style,
-      ]) {
-        expect(stil?.minimumSize?.resolve({}), const Size(48, 48));
-      }
-    });
+    test(
+      'koyu ve acik tema #FFC800, yuksek sigma ve 48dp dokunma alani saglar',
+      () {
+        final koyu = afuTema();
+        final acik = afuAcikTema();
+        expect(koyu.brightness, Brightness.dark);
+        expect(acik.brightness, Brightness.light);
+        expect(koyu.colorScheme.primary, Renk.vurgu);
+        expect(acik.colorScheme.primary, Renk.vurgu);
+        final koyuCam = koyu.extension<GloryCamTemasi>()!;
+        final acikCam = acik.extension<GloryCamTemasi>()!;
+        expect(koyuCam.bulaniklik, greaterThanOrEqualTo(20));
+        expect(koyuCam.yuzenBulaniklik, greaterThan(koyuCam.bulaniklik));
+        expect(acikCam.bulaniklik, greaterThanOrEqualTo(20));
+        expect(koyu.materialTapTargetSize, MaterialTapTargetSize.padded);
+        for (final stil in [
+          koyu.filledButtonTheme.style,
+          koyu.outlinedButtonTheme.style,
+          koyu.textButtonTheme.style,
+          koyu.iconButtonTheme.style,
+        ]) {
+          expect(stil?.minimumSize?.resolve({}), const Size(48, 48));
+        }
+      },
+    );
 
     testWidgets(
       'Katman 0/1/2 CamKatman tum ekranlarda cizilir ve 48dp dokunma saglar',
@@ -175,13 +178,15 @@ void main() {
       }
 
       expect(
-        File('android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml')
-            .existsSync(),
+        File(
+          'android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml',
+        ).existsSync(),
         isTrue,
       );
       expect(
-        File('android/app/src/main/res/drawable/ic_launcher_foreground.xml')
-            .existsSync(),
+        File(
+          'android/app/src/main/res/drawable/ic_launcher_foreground.xml',
+        ).existsSync(),
         isTrue,
       );
 
@@ -218,10 +223,7 @@ void main() {
       expect(m.cagrilar, contains('kayitliBaglan:pc-1'));
       m.izleyici.add(IzleyiciOlay('kabul', kontrol: true));
       await t.pump();
-      expect(
-        m.girdiler.where((g) => g.tur == 'terminal_liste'),
-        isNotEmpty,
-      );
+      expect(m.girdiler.where((g) => g.tur == 'terminal_liste'), isNotEmpty);
       await t.pumpWidget(const SizedBox.shrink());
     });
 
@@ -235,7 +237,10 @@ void main() {
         final m = SahteMotor()
           ..guvenilen.add(KayitliCihaz('tel-1', 'Telefon', DateTime.now()));
         await t.pumpWidget(
-          MaterialApp(theme: afuTema(), home: BaglantiVerSayfasi(motor: m)),
+          MaterialApp(
+            theme: afuTema(),
+            home: BaglantiVerSayfasi(motor: m),
+          ),
         );
         m.host.add(
           const HostOlay(
@@ -417,9 +422,7 @@ void main() {
         expect(m.cagrilar, contains('izleyiciCanlandir'));
 
         // Yeniden baglanirken aninda yeniden baglan dugmesi cikar
-        m.izleyici.add(
-          IzleyiciOlay('yeniden', metin: 'Yeniden bağlanılıyor…'),
-        );
+        m.izleyici.add(IzleyiciOlay('yeniden', metin: 'Yeniden bağlanılıyor…'));
         await t.pump();
         expect(find.byKey(const Key('oturum_simdi_baglan')), findsOneWidget);
         await t.tap(find.byKey(const Key('oturum_simdi_baglan')));
@@ -433,6 +436,25 @@ void main() {
         await t.pump();
         expect(m.cagrilar.where((c) => c == 'baglan').length, 2);
         await t.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'bulaniksiz yuzen cam BackdropFilter kullanmaz, varsayilan kullanir',
+      (t) async {
+        Widget sar(bool bulaniksiz) => MaterialApp(
+          theme: afuTema(),
+          home: Scaffold(
+            body: CamKatman.yuzen(
+              bulaniksiz: bulaniksiz,
+              child: const Text('x'),
+            ),
+          ),
+        );
+        await t.pumpWidget(sar(true));
+        expect(find.byType(BackdropFilter), findsNothing);
+        await t.pumpWidget(sar(false));
+        expect(find.byType(BackdropFilter), findsOneWidget);
       },
     );
   });

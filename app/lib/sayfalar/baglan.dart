@@ -21,6 +21,7 @@ class _BaglanDurum extends State<BaglanSayfasi> {
 
   Future<void> _yapistir() async {
     final v = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
     if (v?.text != null) setState(() => _kod.text = v!.text!.trim());
   }
 

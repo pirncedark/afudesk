@@ -52,7 +52,26 @@ class _HesapSayfasiDurum extends State<HesapSayfasi> {
     _yenile();
   }
 
+  bool _yenileniyor = false, _yenilemeBekliyor = false;
+
+  // Aynı anda tek istek; bekleyen yenilemeler tek bir sonraki turda birleşir.
   Future<void> _yenile() async {
+    if (_yenileniyor) {
+      _yenilemeBekliyor = true;
+      return;
+    }
+    _yenileniyor = true;
+    try {
+      do {
+        _yenilemeBekliyor = false;
+        await _yenileTek();
+      } while (_yenilemeBekliyor && mounted);
+    } finally {
+      _yenileniyor = false;
+    }
+  }
+
+  Future<void> _yenileTek() async {
     final istek = ++_istek;
     if (servis.hesap == null) {
       if (mounted) {
@@ -187,10 +206,7 @@ class _HesapSayfasiDurum extends State<HesapSayfasi> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           const Center(
-                            child: AfuLogo(
-                              key: Key('hesap_logo'),
-                              boyut: 76,
-                            ),
+                            child: AfuLogo(key: Key('hesap_logo'), boyut: 76),
                           ),
                           const SizedBox(height: 18),
                           const Text(
