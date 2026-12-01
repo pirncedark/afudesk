@@ -222,7 +222,11 @@ struct SurenKaydi<'a>(&'a Alici, [u8; 16]);
 
 impl Drop for SurenKaydi<'_> {
     fn drop(&mut self) {
-        self.0.surenler.lock().unwrap().remove(&self.1);
+        self.0
+            .surenler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
     }
 }
 
@@ -276,7 +280,12 @@ async fn al_ic(
     if !alici.izin {
         return Err(ret(IZIN_YOK));
     }
-    if !alici.surenler.lock().unwrap().insert(kimlik) {
+    if !alici
+        .surenler
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(kimlik)
+    {
         return Err(ret("Bu dosya zaten aktarılıyor."));
     }
     let _kayit = SurenKaydi(alici, kimlik);
@@ -612,5 +621,32 @@ mod testler {
     #[test]
     fn varsayilan_klasor_afudesk_ile_biter() {
         assert!(varsayilan_klasor().ends_with("AfuDesk"));
+    }
+
+    #[test]
+    fn zehirli_kilit_drop_panik_atmaz() {
+        let alici = Alici::new(PathBuf::from("."), true);
+        let kimlik = [7u8; 16];
+        alici
+            .surenler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(kimlik);
+
+        let a = alici.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = a.surenler.lock().unwrap();
+            panic!("kilit zehirlendi");
+        })
+        .join();
+        assert!(alici.surenler.is_poisoned());
+
+        let kayit = SurenKaydi(&alici, kimlik);
+        drop(kayit);
+        assert!(alici
+            .surenler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty());
     }
 }

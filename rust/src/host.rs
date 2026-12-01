@@ -219,7 +219,17 @@ pub async fn baslat(ayar: HostAyar, fabrika: Arc<dyn Fabrika>) -> Result<Host> {
     let geri_yukle = || Ok(());
     let mut host = baslat_geri_yuklemeyle(ayar, fabrika, geri_yukle).await?;
     #[cfg(windows)]
-    if crate::sanal_mikrofon::cable_var() {
+    if tokio::task::spawn_blocking(|| {
+        std::thread::Builder::new()
+            .name("ses-yokla".into())
+            .spawn(crate::sanal_mikrofon::cable_var)
+            .ok()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_else(crate::sanal_mikrofon::cable_var)
+    })
+    .await
+    .unwrap_or(false)
+    {
         match crate::sanal_mikrofon::MikrofonKoprusu::baslat() {
             Ok(kopru) => host.mikrofon_koprusu = Some(kopru),
             Err(e) => {
@@ -1059,7 +1069,10 @@ async fn oturum(
                 return;
             }
         };
-        terminal2.lock().unwrap().ekran = (ilk.genislik, ilk.yukseklik);
+        terminal2
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ekran = (ilk.genislik, ilk.yukseklik);
         let ilk_boyut = crate::goruntu::yayin_boyutu(ilk.clone());
         let _ = boyut_tx.send(Ok((ilk_boyut.genislik, ilk_boyut.yukseklik)));
         let mut kodlayici = Kodlayici::new(70);
@@ -1084,7 +1097,7 @@ async fn oturum(
                 },
             };
             let hazir = {
-                let mut t = terminal2.lock().unwrap();
+                let mut t = terminal2.lock().unwrap_or_else(|e| e.into_inner());
                 t.ekran = (goruntu.genislik, goruntu.yukseklik);
                 let nesil = t.nesil;
                 if let Some(o) = &t.oturum {
@@ -1401,7 +1414,7 @@ async fn oturum(
                                 } else {
                                     Ok(id)
                                 };
-                                let mut t = terminal.lock().unwrap();
+                                let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
                                 t.oturum.take();
                                 t.alan = None;
                                 t.nesil += 1;
@@ -1411,14 +1424,18 @@ async fn oturum(
                             }
                         }
                     } else {
-                        let mut t = terminal.lock().unwrap();
+                        let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
                         t.oturum.take();
                         t.alan = None;
                         t.nesil += 1;
                         nesil_tx.send_replace(t.nesil);
                         Ok(())
                     };
-                    let acik = terminal.lock().unwrap().oturum.is_some();
+                    let acik = terminal
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .oturum
+                        .is_some();
                     let mesaj = Kontrol::TerminalDurum { acik, hata: sonuc.err().map(|e| e.to_string()) };
                     if protokol::yaz(&mut w, &mesaj).await.is_err() { break kopus("Bağlantı koptu."); }
                 }
@@ -1447,7 +1464,7 @@ async fn oturum(
                         continue;
                     }
                     let sonuc = {
-                        let t = terminal.lock().unwrap();
+                        let t = terminal.lock().unwrap_or_else(|e| e.into_inner());
                         tokio::task::block_in_place(|| crate::terminal::korumali_girdi(
                             terminal_secili,
                             || match &t.oturum {
@@ -1485,7 +1502,7 @@ async fn oturum(
                 }
                 Some(Kontrol::SaatSor { izleyici_ms }) => {
                     // Ses yanıtı da eski istemcilerin okuyabildiği SaatCevap biçimindedir.
-                    if let Some(yanit) = protokol::yetenek_yaniti(izleyici_ms) {
+                    if let Some(yanit) = ses_yetenegi_yaniti(izleyici_ms).await {
                         if protokol::yaz(&mut w, &yanit).await.is_err() { break kopus("Bağlantı koptu."); }
                         continue;
                     }
@@ -1501,7 +1518,7 @@ async fn oturum(
             },
             Some(hatali_nesil) = terminal_hata_rx.recv() => {
                 {
-                    let mut t = terminal.lock().unwrap();
+                    let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
                     if t.nesil != hatali_nesil || t.oturum.is_none() { continue; }
                     t.oturum.take();
                     t.alan = None;
@@ -1522,7 +1539,7 @@ async fn oturum(
                         }
                         Ok(true) if terminal_secili && izinler.kontrol => {
                             let sonuc = {
-                                let t = terminal.lock().unwrap();
+                                let t = terminal.lock().unwrap_or_else(|e| e.into_inner());
                                 tokio::task::block_in_place(|| crate::terminal::korumali_girdi(
                                     true,
                                     || match &t.oturum {
@@ -1602,6 +1619,23 @@ fn unix_ms() -> u64 {
         .min(u64::MAX as u128) as u64
 }
 
+async fn ses_yetenegi_yaniti(izleyici_ms: u64) -> Option<Kontrol> {
+    if izleyici_ms != protokol::SES_SOR {
+        return None;
+    }
+    tokio::task::spawn_blocking(move || {
+        std::thread::Builder::new()
+            .name("ses-yokla".into())
+            .spawn(move || protokol::yetenek_yaniti(izleyici_ms))
+            .ok()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_else(|| protokol::yetenek_yaniti(izleyici_ms))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 pub fn sira_yeni(eski: Option<u32>, yeni: u32) -> bool {
     eski.map(|e| yeni != e && yeni.wrapping_sub(e) < (1u32 << 31))
         .unwrap_or(true)
@@ -1674,5 +1708,37 @@ mod gorsel_alt_v_testleri {
         gorsel_alt_v_gonder(true, false, &mut enjektor).unwrap();
         gorsel_alt_v_gonder(false, true, &mut enjektor).unwrap();
         assert!(kayit.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn zehirli_terminal_kilidi_panik_atmaz() {
+        let terminal = Arc::new(Mutex::new(TerminalYayini::default()));
+        let t2 = terminal.clone();
+        let _ = std::thread::spawn(move || {
+            let mut k = t2.lock().unwrap();
+            k.ekran = (1920, 1080);
+            panic!("kilit zehirlendi");
+        })
+        .join();
+        assert!(terminal.is_poisoned());
+        let koruma = TerminalKoruma(terminal.clone());
+        drop(koruma);
+        assert_eq!(
+            terminal.lock().unwrap_or_else(|e| e.into_inner()).ekran,
+            (1920, 1080)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn ses_yetenegi_yaniti_ayri_mta_is_parcaciginda_calisir() {
+        assert!(ses_yetenegi_yaniti(123).await.is_none());
+        let yanit = ses_yetenegi_yaniti(protokol::SES_SOR).await;
+        assert!(matches!(
+            yanit,
+            Some(Kontrol::SaatCevap {
+                izleyici_ms: protokol::SES_SOR,
+                ..
+            })
+        ));
     }
 }

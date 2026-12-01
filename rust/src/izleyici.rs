@@ -149,7 +149,10 @@ impl Izleyici {
         self.ses_host_eski.load(Ordering::SeqCst)
     }
     fn simdiki(&self) -> Baglanti {
-        self.baglanti.lock().expect("kilit").clone()
+        self.baglanti
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Girdi kuyruğu doluysa (yavaş ağ) fare hareketleri düşürülür, diğerleri beklenir.
@@ -562,7 +565,7 @@ impl Gozetmen {
             }
             match self.yeniden_kur(jeton.as_deref().unwrap_or_default()).await {
                 Some((c2, w2, r2)) => {
-                    *self.baglanti.lock().expect("kilit") = c2.clone();
+                    *self.baglanti.lock().unwrap_or_else(|e| e.into_inner()) = c2.clone();
                     (c, w, r) = (c2, w2, r2);
                 }
                 None => break "Bağlantı koptu; yeniden bağlanılamadı.".into(),
