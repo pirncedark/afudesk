@@ -115,6 +115,29 @@ bool FlutterWindow::OnCreate() {
       result->Error("background", "Başlangıç ayarı değiştirilemedi, yeniden dene.");
     }
   });
+  window_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+      flutter_controller_->engine()->messenger(), "afudesk/pencere",
+      &flutter::StandardMethodCodec::GetInstance());
+  window_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
+    const HWND hwnd = GetHandle();
+    const std::string& name = call.method_name();
+    if (name == "durum") {
+      result->Success(flutter::EncodableValue(IsZoomed(hwnd) != FALSE));
+    } else if (name == "kucult") {
+      ShowWindow(hwnd, SW_MINIMIZE);
+      result->Success();
+    } else if (name == "buyut") {
+      ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+      result->Success();
+    } else if (name == "kapat") {
+      PostMessageW(hwnd, WM_CLOSE, 0, 0);
+      result->Success();
+    } else if (name == "surukle") {
+      ReleaseCapture();
+      PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+      result->Success();
+    } else result->NotImplemented();
+  });
   secure_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "afudesk/secure_storage",
       &flutter::StandardMethodCodec::GetInstance());
@@ -169,6 +192,10 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   RemoveTray();
+  if (window_channel_) {
+    window_channel_->SetMethodCallHandler(nullptr);
+    window_channel_.reset();
+  }
   if (background_channel_) {
     background_channel_->SetMethodCallHandler(nullptr);
     background_channel_.reset();
@@ -250,6 +277,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_SIZE:
+      if (window_channel_ && (wparam == SIZE_MAXIMIZED || wparam == SIZE_RESTORED))
+        window_channel_->InvokeMethod("durum",
+            std::make_unique<flutter::EncodableValue>(wparam == SIZE_MAXIMIZED));
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

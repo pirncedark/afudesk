@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../pencere.dart';
 import '../tema.dart';
 
 /// Aynı oturumun kırpılmış karelerini gösterir; yeni bağlantı oluşturmaz.
@@ -94,6 +95,15 @@ class TerminalModu extends StatelessWidget {
         body: SafeArea(
           child: Column(
             children: [
+              if (PencereKontrol.etkin)
+                const PencereSurukle(
+                  child: Row(
+                    children: [
+                      Spacer(),
+                      PencereDugmeleri(yukseklik: 32),
+                    ],
+                  ),
+                ),
               if (MediaQuery.sizeOf(context).height >
                   MediaQuery.sizeOf(context).width)
                 CamKatman.arka(

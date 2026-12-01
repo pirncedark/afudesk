@@ -206,6 +206,43 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
+    // Ayri Windows basligi yok: uygulama kendi ust bandini cizer. Istemci
+    // alani basliga kadar uzatilir; yan/alt cerceve, golge ve snap korunur.
+    case WM_NCCALCSIZE: {
+      if (!wparam) break;
+      auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+      const LONG original_top = params->rgrc[0].top;
+      const LRESULT result = DefWindowProc(hwnd, message, wparam, lparam);
+      if (result != 0) return result;
+      params->rgrc[0].top = original_top;
+      if (IsZoomed(hwnd)) {
+        // Buyutulmus pencere ekran disina tasar; ust tasmayi kirp.
+        const UINT dpi = GetDpiForWindow(hwnd);
+        params->rgrc[0].top += GetSystemMetricsForDpi(SM_CYFRAME, dpi) +
+                               GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+      }
+      return 0;
+    }
+
+    // Ust kenardaki yeniden boyutlandirma tutamagi (baslik kalkinca kaybolur).
+    case WM_NCHITTEST: {
+      const LRESULT hit = DefWindowProc(hwnd, message, wparam, lparam);
+      if (hit != HTCLIENT || IsZoomed(hwnd)) return hit;
+      RECT rect;
+      GetWindowRect(hwnd, &rect);
+      const UINT dpi = GetDpiForWindow(hwnd);
+      const int border = GetSystemMetricsForDpi(SM_CYFRAME, dpi) +
+                         GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+      const int x = static_cast<short>(LOWORD(lparam));
+      const int y = static_cast<short>(HIWORD(lparam));
+      if (y >= rect.top && y < rect.top + border) {
+        if (x < rect.left + border) return HTTOPLEFT;
+        if (x >= rect.right - border) return HTTOPRIGHT;
+        return HTTOP;
+      }
+      return hit;
+    }
+
     case WM_DESTROY:
       window_handle_ = nullptr;
       Destroy();

@@ -32,6 +32,7 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> secure_channel_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> background_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_channel_;
   bool background_ = false;
   bool start_hidden_ = false;
   bool tray_added_ = false;

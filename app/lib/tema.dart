@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import 'guncelleme.dart';
+import 'pencere.dart';
 
 /// AfuDesk Glory Glass renk paleti: derin siyah zemin, #FFC800 altın sarı vurgu.
 class Renk {
@@ -775,17 +776,25 @@ class GloryCamAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pencere = PencereKontrol.etkin;
+    final yukseklik = toolbarHeight ?? kToolbarHeight;
     return AppBar(
       toolbarHeight: toolbarHeight,
       leading: leading,
       title: title,
-      actions: actions,
+      // Windows'ta ayrı başlık yok: bu bant sürükleme alanı + pencere düğmeleri.
+      actions: pencere
+          ? [...?actions, PencereDugmeleri(yukseklik: yukseklik)]
+          : actions,
+      actionsPadding: pencere ? EdgeInsets.zero : null,
       backgroundColor: Colors.transparent,
-      flexibleSpace: CamKatman(
-        seviye: yuzen ? CamSeviye.yuzen : CamSeviye.arka,
-        kenarCubugu: true,
-        altKenar: true,
-        child: const SizedBox.expand(),
+      flexibleSpace: PencereSurukle(
+        child: CamKatman(
+          seviye: yuzen ? CamSeviye.yuzen : CamSeviye.arka,
+          kenarCubugu: true,
+          altKenar: true,
+          child: const SizedBox.expand(),
+        ),
       ),
     );
   }

@@ -19,3 +19,4 @@
 2026-12-01 · AfuDesk 1.10.25 3. tur tarama bulgulari duzeltildi (nonce, istemci, singleTop, oyun IP) · commit 3tur
 2026-12-01 · AfuDesk: kopuk sonrası Yeniden bağlan (host devam penceresi) + Bağlantıyı kes cam stil · commit yerel, push yok
 2026-12-01 · AfuDesk 4. tur: 6 bulgu (kanıt nonce, android_sessiz, yenileme birleştirme, istemci sınırı, release env, yerel IP) · commit
+2026-12-02 · AfuDesk Windows başlık+üst bant birleştirildi (native NCCALCSIZE + afudesk/pencere) · feature/game-mode commit

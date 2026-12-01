@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../bilesenler/afu_uygulamalar.dart';
 import '../bilesenler/guncelle_karti.dart';
 import '../motor.dart';
+import '../pencere.dart';
 import '../tema.dart';
 import 'baglan.dart';
 import 'baglanti_ver.dart';
@@ -324,6 +325,16 @@ class _AnaSayfaDurum extends State<AnaSayfa> {
     final cam = GloryCamTemasi.of(context);
     return Scaffold(
       appBar: GloryCamAppBar(
+        title: PencereKontrol.etkin
+            ? const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AfuLogo(boyut: 26),
+                  SizedBox(width: 10),
+                  Text('AfuDesk'),
+                ],
+              )
+            : null,
         actions: [
           const SunshineDugmesi(),
           IconButton(
