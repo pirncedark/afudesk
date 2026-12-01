@@ -266,24 +266,28 @@ impl Dogrulayici {
     /// Peer proof check for an established QUIC connection. A normal proof
     /// carries the key-binding nonce. A token minted by a refresh grant has no
     /// nonce claim; it is accepted only for the same account (`sub`) and only
-    /// when the QUIC remote key `uzak` has a current, enabled Drive device
-    /// record for this host. The nonce is then taken from that record.
+    /// when the QUIC remote key `uzak` has a unique, current, enabled Drive device
+    /// record. The nonce is then taken from that record.
     /// Signature, issuer, audience and expiry are always verified.
     pub fn dogrula_kanit(
         &self,
         token: &str,
         simdi: i64,
         sub: &str,
-        host: &str,
         uzak: &str,
         kayitlar: &[crate::google_drive::CihazKaydi],
     ) -> Sonuc<Dogrulanmis> {
         match self.dogrula(token, simdi) {
             Err(e) if e.nedeni() == "nonce" => {
-                let k = kayitlar
+                // Her cihaz kendi host anahtariyla kayit yazar; esleme yalniz
+                // QUIC uzak anahtari ve tekil, guncel, erisimli kayitla yapilir.
+                let mut eslesen = kayitlar
                     .iter()
-                    .find(|k| k.host == host && k.izleyici == uzak && k.erisim && k.guncel(sub, simdi))
-                    .ok_or(DogrulamaHatasi)?;
+                    .filter(|k| k.izleyici == uzak && k.guncel(sub, simdi));
+                let k = eslesen.next().ok_or(DogrulamaHatasi)?;
+                if eslesen.next().is_some() || !k.erisim {
+                    return Err(DogrulamaHatasi);
+                }
                 self.dogrula_yenileme(token, simdi, sub, &anahtar_nonce(&k.host, &k.izleyici))
             }
             sonuc => sonuc,
@@ -528,7 +532,7 @@ mod dizin_testleri {
             name: None,
         };
         let karsi = d
-            .dogrula_kanit(&noncesiz, NOW, "test-account", "host", "viewer", &[kayit.clone()])
+            .dogrula_kanit(&noncesiz, NOW, "test-account", "viewer", &[kayit.clone()])
             .unwrap();
         assert_eq!(
             drive_karari(&yerel, Ok(&karsi), "viewer", &[kayit.clone()], NOW),
@@ -537,31 +541,39 @@ mod dizin_testleri {
         // Kayit yok, erisim kapali, baska anahtar, baska host, baska hesap, bayat kayit.
         let kapali = CihazKaydi { erisim: false, ..kayit.clone() };
         let bayat = CihazKaydi { son_gorulme: NOW - 100_000, ..kayit.clone() };
-        for (kayitlar, host, uzak, sub) in [
-            (vec![], "host", "viewer", "test-account"),
-            (vec![kapali], "host", "viewer", "test-account"),
-            (vec![bayat], "host", "viewer", "test-account"),
-            (vec![kayit.clone()], "host", "baska-anahtar", "test-account"),
-            (vec![kayit.clone()], "baska-host", "viewer", "test-account"),
-            (vec![kayit.clone()], "host", "viewer", "baska-hesap"),
+        let cift = CihazKaydi { host: "baska-host".into(), ..kayit.clone() };
+        let baska_hesap_kaydi = CihazKaydi { sub: "baska-hesap".into(), ..kayit.clone() };
+        for (kayitlar, uzak, sub) in [
+            (vec![], "viewer", "test-account"),
+            (vec![kapali], "viewer", "test-account"),
+            (vec![bayat], "viewer", "test-account"),
+            (vec![kayit.clone()], "baska-anahtar", "test-account"),
+            (vec![kayit.clone()], "viewer", "baska-hesap"),
+            (vec![baska_hesap_kaydi], "viewer", "test-account"),
+            (vec![kayit.clone(), cift], "viewer", "test-account"),
         ] {
             assert!(
-                d.dogrula_kanit(&noncesiz, NOW, sub, host, uzak, &kayitlar).is_err(),
-                "{host} {uzak} {sub}"
+                d.dogrula_kanit(&noncesiz, NOW, sub, uzak, &kayitlar).is_err(),
+                "{uzak} {sub}"
             );
         }
+        // Farkli cihaz: kayit kendi host anahtariyla yazilmis, bu host'unkinden farkli.
+        let diger = CihazKaydi { host: "izleyici-kendi-host".into(), ..kayit.clone() };
+        assert!(d
+            .dogrula_kanit(&noncesiz, NOW, "test-account", "viewer", &[diger])
+            .is_ok());
         // Imza/exp/yanlis nonce yine reddedilir.
         let suresi_dolmus = signed_claims(|c| {
             c.as_object_mut().unwrap().remove("nonce");
             c["exp"] = NOW.into();
         });
         assert!(d
-            .dogrula_kanit(&suresi_dolmus, NOW, "test-account", "host", "viewer", &[kayit.clone()])
+            .dogrula_kanit(&suresi_dolmus, NOW, "test-account", "viewer", &[kayit.clone()])
             .is_err());
         // Baska anahtara bagli nonce'lu kanit drive_karari'nda Red olur.
         let yanlis = signed_claims(|c| c["nonce"] = "baska".into());
         let y = d
-            .dogrula_kanit(&yanlis, NOW, "test-account", "host", "viewer", &[kayit.clone()])
+            .dogrula_kanit(&yanlis, NOW, "test-account", "viewer", &[kayit.clone()])
             .unwrap();
         assert_eq!(drive_karari(&yerel, Ok(&y), "viewer", &[kayit], NOW), Karar::Red);
     }

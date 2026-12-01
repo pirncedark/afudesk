@@ -100,7 +100,6 @@ impl Erisim {
             &kanit.0,
             simdi,
             self.hesap.sub(),
-            &self.cihaz.host,
             uzak,
             &liste,
         )?;

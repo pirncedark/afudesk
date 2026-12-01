@@ -54,6 +54,13 @@ fn lan_sirasi(ip: std::net::IpAddr) -> u8 {
     }
 }
 
+/// Adres bu makinenin kendi arayuzuna ait mi (bind yalniz yerel IP'de basarili).
+/// Host'un sanal adaptor gecidi (VirtualBox/Docker) izleyicide de ayni olabilir;
+/// bu durumda yoklama izleyicinin kendi Sunshine portuna giderdi.
+fn yerel_arayuz_mi(ip: &std::net::IpAddr) -> bool {
+    std::net::UdpSocket::bind(SocketAddr::new(*ip, 0)).is_ok()
+}
+
 /// Uygun adaylar, LAN onceligine gore sirali (gercek LAN once).
 fn aday_adresler(adresler: &[String]) -> Vec<std::net::IpAddr> {
     let mut adaylar: Vec<_> = adresler
@@ -61,7 +68,11 @@ fn aday_adresler(adresler: &[String]) -> Vec<std::net::IpAddr> {
         .filter_map(|a| a.parse::<SocketAddr>().ok())
         .map(|a| a.ip())
         .filter(|ip| {
-            !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() && !link_local_mi(ip)
+            !ip.is_unspecified()
+                && !ip.is_loopback()
+                && !ip.is_multicast()
+                && !link_local_mi(ip)
+                && !yerel_arayuz_mi(ip)
         })
         .collect();
     adaylar.sort_by_key(|ip| (afudesk_core::ag::genel_mi(*ip), lan_sirasi(*ip), ip.is_ipv6()));
@@ -322,6 +333,23 @@ pub fn sunshine_pin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn izleyicinin_kendi_arayuz_adresi_aday_olmaz() {
+        // Yonlendirme tablosundan bu makinenin gercek bir yerel IP'sini bul.
+        let Some(yerel) = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|s| s.connect("192.0.2.1:9").map(|_| s))
+            .and_then(|s| s.local_addr())
+            .ok()
+            .map(|a| a.ip())
+            .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+        else {
+            return; // agsiz ortam
+        };
+        assert!(yerel_arayuz_mi(&yerel));
+        assert!(!yerel_arayuz_mi(&"203.0.113.77".parse().unwrap()));
+        let adresler = [format!("{yerel}:4753"), "203.0.113.77:4753".to_string()];
+        assert_eq!(aday_adresler(&adresler), vec!["203.0.113.77".parse::<std::net::IpAddr>().unwrap()]);
+    }
     #[test]
     fn oyun_hedefi_kayitli_yerel_adresi_portsuz_kullanir() {
         let adresler = [

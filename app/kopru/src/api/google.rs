@@ -101,7 +101,7 @@ impl KaliciOturum {
             serde_json::from_value(v["istemciler"].clone()).context("G9")?;
         ensure!(
             !istemciler.is_empty()
-                && istemciler.len() <= 3
+                && istemciler.len() <= 4
                 && istemciler.contains(&client_id)
                 && istemciler
                     .iter()
@@ -259,12 +259,30 @@ async fn taze_hesap() -> Result<Arc<Erisim>> {
         // call after that. There is no desktop secret to refresh with here.
         if let Some(k) = kalici {
             if sessiz_android_mi(&k) {
+                // Token henuz gecerliyse (yenileme penceresinde) mevcut erisim
+                // kullanilir; Dart heartbeat'i sessiz yenilemeyi ayrica yapar.
+                if g.hesap.gecerlilik_sonu() > afudesk_core::kod::simdi() {
+                    return Ok(g);
+                }
                 return Err(anyhow!("android_sessiz"));
             }
             kalici_yenile(k).await?;
         }
     }
     hesap()
+}
+
+/// Bellekteki (donen refresh_token'li) oturum, ayni hesap/istemci icin
+/// diskten okunanin yerine gecer; karsilastirma birlestirilmis listelerle yapilir.
+fn oturum_sec(onceki: Option<KaliciOturum>, k: KaliciOturum) -> KaliciOturum {
+    onceki
+        .filter(|onceki| {
+            onceki.client_id == k.client_id
+                && onceki.sub == k.sub
+                && onceki.nonce == k.nonce
+                && onceki.istemciler == k.istemciler
+        })
+        .unwrap_or(k)
 }
 
 fn sessiz_android_mi(k: &KaliciOturum) -> bool {
@@ -333,21 +351,14 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
         "geriYukle" => {
             ensure!(HESAP.lock().unwrap().is_none(), "already signed in");
             ensure!(veri.len() <= 65536, "G9");
-            let k = KaliciOturum::oku(veri)?;
+            let mut k = KaliciOturum::oku(veri)?;
+            k.istemciler = istemcileri_birlestir(&k.istemciler, ANDROID_DERLENEN);
             if k.refresh_token == "android" {
                 *KALICI.lock().unwrap() = Some(k);
                 return Err(anyhow!("android_sessiz"));
             }
             let onceki = KALICI.lock().unwrap().clone();
-            let k = onceki
-                .filter(|onceki| {
-                    onceki.client_id == k.client_id
-                        && onceki.sub == k.sub
-                        && onceki.nonce == k.nonce
-                        && onceki.istemciler == k.istemciler
-                })
-                .unwrap_or(k);
-            kalici_yenile(k).await
+            kalici_yenile(oturum_sec(onceki, k)).await
         }
         "duraklat" => {
             let g = HESAP.lock().unwrap().take();
@@ -890,7 +901,7 @@ mod tests {
         assert_eq!(okunan.istemciler.len(), 3);
         assert_eq!(okunan.refresh_token, "android");
 
-        let dort = json!({
+        let bes = json!({
             "client_id": "android.apps.googleusercontent.com",
             "refresh_token": "android",
             "sub": "sub-1",
@@ -899,16 +910,52 @@ mod tests {
                 "desktop.apps.googleusercontent.com",
                 "web.apps.googleusercontent.com",
                 "android.apps.googleusercontent.com",
-                "extra.apps.googleusercontent.com"
+                "extra.apps.googleusercontent.com",
+                "extra2.apps.googleusercontent.com"
             ]
         })
         .to_string();
-        assert_eq!(KaliciOturum::oku(&dort).err().unwrap().to_string(), "G9");
+        assert_eq!(KaliciOturum::oku(&bes).err().unwrap().to_string(), "G9");
+        let dort = KaliciOturum {
+            istemciler: vec![
+                "desktop.apps.googleusercontent.com".into(),
+                "web.apps.googleusercontent.com".into(),
+                "android.apps.googleusercontent.com".into(),
+                "extra.apps.googleusercontent.com".into(),
+            ],
+            ..uc
+        };
+        assert_eq!(KaliciOturum::oku(&dort.yaz()).unwrap().istemciler.len(), 4);
 
         assert_eq!(
             guvenli_islem_hatasi(anyhow!("android_sessiz")).to_string(),
             "android_sessiz"
         );
+    }
+
+    #[test]
+    fn donen_refresh_token_birlestirilmis_istemci_listesiyle_korunur() {
+        let diskte = KaliciOturum {
+            client_id: "desktop.apps.googleusercontent.com".into(),
+            refresh_token: "eski".into(),
+            sub: "sub-1".into(),
+            nonce: "nonce-1".into(),
+            istemciler: vec!["desktop.apps.googleusercontent.com".into()],
+        };
+        let mut bellekte = diskte.clone();
+        bellekte.refresh_token = "yeni-donen".into();
+        bellekte.istemciler =
+            istemcileri_birlestir(&bellekte.istemciler, Some("android.apps.googleusercontent.com"));
+        // Eski davranis: ham liste (1) != bellek listesi (2) -> yeni token atilirdi.
+        let mut k = diskte.clone();
+        assert_ne!(k.istemciler, bellekte.istemciler);
+        k.istemciler =
+            istemcileri_birlestir(&k.istemciler, Some("android.apps.googleusercontent.com"));
+        assert_eq!(oturum_sec(Some(bellekte.clone()), k.clone()).refresh_token, "yeni-donen");
+        // Baska hesap bellekteki tokeni kullanamaz.
+        let mut baska = k.clone();
+        baska.sub = "sub-2".into();
+        assert_eq!(oturum_sec(Some(bellekte), baska).refresh_token, "eski");
     }
 
     #[test]

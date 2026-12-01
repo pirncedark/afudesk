@@ -85,7 +85,12 @@ class _HesapSayfasiDurum extends State<HesapSayfasi> {
     }
     try {
       final liste = await servis.bilgisayarlarim();
-      if (mounted && istek == _istek) setState(() => _cihazlar = liste);
+      if (mounted && istek == _istek) {
+        setState(() {
+          _cihazlar = liste;
+          _hata = null;
+        });
+      }
     } catch (_) {
       if (mounted && istek == _istek) {
         setState(() => _hata = 'Bilgisayarlar alınamadı, yenilemeyi dene.');

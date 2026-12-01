@@ -373,8 +373,26 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     }
   }
 
+  Future<Map>? _androidUcus;
+
+  /// Concurrent callers (resume, heartbeat, page refresh, connect) share one
+  /// in-flight renewal; a second grant would hit Rust's "sign-in pending".
+  Future<Map> _androidYenile() => _androidUcus ??= _androidYenileGercek()
+      .whenComplete(() => _androidUcus = null);
+
+  /// Silent renewal for a dropped connect stream; false when it could not run.
+  Future<bool> _sessizTazele() async {
+    if (_hesap == null) return false;
+    try {
+      await _kimligiAl(await _androidYenile());
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Android has no desktop secret: renew through the platform's silent grant.
-  Future<Map> _androidYenile() async {
+  Future<Map> _androidYenileGercek() async {
     final start = await _cagir('androidYenile') as Map;
     try {
       final data = jsonEncode(
@@ -417,16 +435,27 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     final nesil = ++_baglantiNesli;
     oturumAc!(cihaz, () async* {
       var deneme = 0;
+      var sessizDenendi = false;
       final saat = Stopwatch()..start();
       sonBaglanmaSuresi = null;
       try {
         while (nesil == _baglantiNesli && !_kapali) {
-          var tekrar = false;
+          var tekrar = false, sessizTekrar = false;
           try {
             await for (final o in googleBaglan(cihaz.id)) {
               if (nesil != _baglantiNesli || _kapali) {
                 if (_giden == null) yield o;
                 return;
+              }
+              if (o.tur == 'hata' &&
+                  o.metin.contains('android_sessiz') &&
+                  !sessizDenendi) {
+                // Token window is closing: renew silently, repeat once.
+                sessizDenendi = true;
+                if (await _sessizTazele()) {
+                  sessizTekrar = true;
+                  break;
+                }
               }
               if (o.tur == 'yeniden') {
                 // Stop the core's longer resume loop; this account stream owns
@@ -451,10 +480,19 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
               }
               yield o;
             }
-          } catch (_) {
-            if (deneme == 0) rethrow;
-            tekrar = true;
+          } catch (err) {
+            if ('$err'.contains('android_sessiz') &&
+                !sessizDenendi &&
+                nesil == _baglantiNesli) {
+              sessizDenendi = true;
+              if (await _sessizTazele()) sessizTekrar = true;
+            }
+            if (!sessizTekrar) {
+              if (deneme == 0) rethrow;
+              tekrar = true;
+            }
           }
+          if (sessizTekrar && nesil == _baglantiNesli && !_kapali) continue;
           if (!tekrar || nesil != _baglantiNesli || _kapali) return;
           _giden = null;
           _yayinla();

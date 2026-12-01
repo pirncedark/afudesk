@@ -91,6 +91,82 @@ void main() {
     expect(ops, ['baslat', 'tamamla', 'liste', 'androidYenile', 'tamamla', 'liste']);
   });
 
+  GercekHesapServisi sessizServis(
+    List<String> ops,
+    Stream<IzleyiciOlay> Function(String) baglanti, {
+    Completer<void>? yenilemeKapisi,
+  }) => GercekHesapServisi(
+    islem: (op, data) async {
+      ops.add(op);
+      switch (op) {
+        case 'baslat' || 'androidYenile':
+          if (op == 'androidYenile') await yenilemeKapisi?.future;
+          if (op == 'androidYenile' &&
+              ops.where((o) => o == 'androidYenile').length > 1 &&
+              yenilemeKapisi != null) {
+            throw StateError('sign-in pending');
+          }
+          return '{"nonce":"n"}';
+        case 'tamamla':
+          return '{"ad":"Google hesabın"}';
+        case 'liste':
+          if (yenilemeKapisi != null &&
+              ops.where((o) => o == 'liste').length <= 2) {
+            throw StateError('android_sessiz');
+          }
+          return '[{"id":"ev","ad":"Ev","cevrimici":true}]';
+        default:
+          return '{}';
+      }
+    },
+    googleBaglan: baglanti,
+    kes: () async {},
+    hostOlaylari: const Stream.empty(),
+    platformGirisi: (nonce, {bool sessiz = false}) async => {'idToken': 'x'},
+    tarayiciAc: (_) async => true,
+  );
+
+  test('eşzamanlı sessiz yenilemeler tek androidYenile çağrısında birleşir', () async {
+    final ops = <String>[];
+    final kapi = Completer<void>();
+    final s = sessizServis(ops, (_) => const Stream.empty(), yenilemeKapisi: kapi);
+    addTearDown(s.dispose);
+    await s.girisYap();
+    final a = s.bilgisayarlarim();
+    final b = s.bilgisayarlarim();
+    await Future<void>.delayed(Duration.zero);
+    kapi.complete();
+    expect((await a).single.ad, 'Ev');
+    expect((await b).single.ad, 'Ev');
+    expect(ops.where((o) => o == 'androidYenile').length, 1);
+  });
+
+  test('bağlanırken android_sessiz hatası sessiz yenilenip bir kez tekrarlanır', () async {
+    final ops = <String>[];
+    var deneme = 0;
+    final s = sessizServis(ops, (_) {
+      deneme++;
+      return deneme == 1
+          ? Stream.value(IzleyiciOlay('hata', metin: 'android_sessiz'))
+          : Stream.value(IzleyiciOlay('kabul'));
+    });
+    addTearDown(s.dispose);
+    await s.girisYap();
+    // liste ilk iki cagrida sessiz ister; bir kez isinmasi icin onceden cagir.
+    await s.bilgisayarlarim();
+    final olaylar = <String>[];
+    StreamSubscription<IzleyiciOlay>? abone;
+    s.oturumAc = (cihaz, ac, {required terminalleBasla}) {
+      abone = ac().listen((o) => olaylar.add(o.tur));
+    };
+    await s.baglan('ev');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(deneme, 2);
+    expect(olaylar, ['kabul']);
+    expect(ops.where((o) => o == 'androidYenile').length, 1);
+    await abone!.cancel();
+  });
+
   test('gelen bağlantı şeridi gerçek kopma olayına kadar kalır', () async {
     host.add(const HostOlay('baglandi', ad: 'Telefon'));
     expect(servis.baglantilar.single.ad, 'Telefon');
