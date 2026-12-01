@@ -17,13 +17,21 @@ class _OyunKoprusu implements RustLibApi {
   @override
   Future<bool> crateApiOyunMoonlightKurulu() async => true;
 
+  bool? servisCalisiyor;
+  int baslatma = 0;
   @override
-  Future<OyunBilgi> crateApiOyunOyunDurum() async => const OyunBilgi(
+  Future<OyunBilgi> crateApiOyunOyunDurum() async => OyunBilgi(
     moonlightKurulu: true,
-    sunshineKurulu: false,
+    sunshineKurulu: servisCalisiyor != null,
     sunshineYerel: false,
-    kodlayicilar: [],
+    servisCalisiyor: servisCalisiyor,
+    kodlayicilar: const [],
   );
+  @override
+  Future<void> crateApiOyunSunshineBaslat() async {
+    baslatma++;
+    servisCalisiyor = true;
+  }
   @override
   Future<String?> crateApiOyunOyunBaslat({
     required String hedef,
@@ -163,6 +171,42 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('Sunshine indir'), findsOneWidget);
       expect(find.text('Eşleştir'), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Sunshine servisi durmuşken başlat düğmesi görünür ve servisi başlatır',
+    (t) async {
+      addTearDown(() => kopru.servisCalisiyor = null);
+      kopru.servisCalisiyor = false;
+      await t.pumpWidget(
+        const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
+      );
+      await t.tap(find.byTooltip('Bu bilgisayarda Sunshine'));
+      await t.pumpAndSettle();
+      expect(find.text('Sunshine’ı başlat'), findsOneWidget);
+      await t.tap(find.text('Sunshine’ı başlat'));
+      await t.pumpAndSettle();
+      expect(kopru.baslatma, 1);
+      expect(find.text('Servis çalışıyor'), findsOneWidget);
+      expect(find.text('Sunshine’ı başlat'), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Sunshine servisi çalışırken başlat düğmesi görünmez',
+    (t) async {
+      addTearDown(() => kopru.servisCalisiyor = null);
+      kopru.servisCalisiyor = true;
+      await t.pumpWidget(
+        const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
+      );
+      await t.tap(find.byTooltip('Bu bilgisayarda Sunshine'));
+      await t.pumpAndSettle();
+      expect(find.text('Servis çalışıyor'), findsOneWidget);
+      expect(find.text('Sunshine’ı başlat'), findsNothing);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );

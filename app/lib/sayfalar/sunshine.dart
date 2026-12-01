@@ -37,6 +37,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
   oyun.OyunBilgi? _bilgi;
   String? _hata, _sonuc;
   bool _mesgul = true;
+  bool _baslatiyor = false;
   final _ad = TextEditingController();
   final _parola = TextEditingController();
   final _cihaz = TextEditingController();
@@ -72,6 +73,26 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
     } finally {
       if (mounted) setState(() => _mesgul = false);
     }
+  }
+
+  Future<void> _servisiBaslat() async {
+    setState(() {
+      _baslatiyor = true;
+      _hata = null;
+      _sonuc = null;
+    });
+    String? hata;
+    try {
+      await oyun.sunshineBaslat();
+    } catch (e) {
+      final metin = e.toString();
+      hata = metin.contains('Başlatma iptal edildi.')
+          ? 'Başlatma iptal edildi.'
+          : 'Sunshine başlatılamadı.';
+    }
+    if (mounted) setState(() => _baslatiyor = false);
+    await _yenile();
+    if (mounted && hata != null) setState(() => _hata = hata);
   }
 
   Future<void> _eslestir() async {
@@ -173,6 +194,31 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
                     false => 'Servis durdu, Sunshine’ı başlat.',
                     null => 'Servis durumu: —',
                   }),
+                  if (bilgi.servisCalisiyor == false) ...[
+                    const SizedBox(height: 12),
+                    Semantics(
+                      button: true,
+                      label: 'Sunshine’ı başlat',
+                      excludeSemantics: true,
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                        ),
+                        onPressed: _baslatiyor || _mesgul
+                            ? null
+                            : _servisiBaslat,
+                        child: _baslatiyor
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Text('Sunshine’ı başlat'),
+                      ),
+                    ),
+                  ],
                   if (bilgi.kodlayicilar.isNotEmpty)
                     CamKatman.arka(
                       margin: const EdgeInsets.only(top: 12),

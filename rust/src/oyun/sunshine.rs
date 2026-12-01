@@ -19,6 +19,7 @@ pub struct SunshineDurumu {
     pub kurulu: bool,
     pub yonetim_portu: Option<u16>,
     pub servis_calisiyor: Option<bool>,
+    pub servis_adi: Option<String>,
     pub surum: Option<String>,
     pub yalniz_yerel: Option<bool>,
     /// Families associated with detected PCI vendors; encoding capability is unmeasured.
@@ -43,6 +44,7 @@ fn encoder_ailesi(pnp_id: &str) -> Option<&'static str> {
 struct Kurulum {
     exe: Option<PathBuf>,
     servis: Option<bool>,
+    servis_adi: Option<String>,
     surum: Option<String>,
     gpu: Vec<String>,
 }
@@ -61,7 +63,7 @@ $file = $dirs | ForEach-Object { Get-Item -LiteralPath (Join-Path $_ 'sunshine.e
 $gpu = @(Get-CimInstance Win32_VideoController -OperationTimeoutSec 5 -ErrorAction SilentlyContinue | ForEach-Object { if ($_.PNPDeviceID) { $_.PNPDeviceID } })
 $running = $null
 if ($service) { $running = $service.State -eq 'Running' }
-@{exe=$file.FullName;surum=$file.VersionInfo.ProductVersion;servis=$running;gpu=$gpu} | ConvertTo-Json -Compress
+@{exe=$file.FullName;surum=$file.VersionInfo.ProductVersion;servis=$running;servis_adi=$service.Name;gpu=$gpu} | ConvertTo-Json -Compress
 "#;
     use std::{io::Read, process::Stdio, time::Instant};
     const SURE_HATASI: &str = "Sunshine denetimi tamamlanamadı, yeniden dene.";
@@ -196,10 +198,82 @@ pub fn durum() -> Result<SunshineDurumu, String> {
         yonetim_portu: conf.as_deref().and_then(|s| yonetim_portu(s).ok()),
         kurulu: k.exe.is_some() || k.servis.is_some(),
         servis_calisiyor: k.servis,
+        servis_adi: k.servis_adi,
         surum: k.surum.filter(|v| !v.trim().is_empty()),
         yalniz_yerel,
         encoder_adaylari: adaylar,
     })
+}
+
+/// Only the two known Sunshine service names may reach the elevated command.
+fn servis_adi_sec(ad: Option<&str>) -> Option<&'static str> {
+    ["SunshineService", "SunshineSvc"]
+        .into_iter()
+        .find(|bilinen| Some(*bilinen) == ad)
+}
+
+#[cfg(windows)]
+fn servis_baslat(ad: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED},
+        System::Threading::{GetExitCodeProcess, WaitForSingleObject},
+        UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW},
+    };
+    const SW_HIDE: i32 = 0;
+    const ZATEN_CALISIYOR: u32 = 1056;
+    let genis = |s: &str| {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<u16>>()
+    };
+    let fiil = genis("runas");
+    let dosya = genis("sc.exe");
+    let parametre = genis(&format!("start {ad}"));
+    // SAFETY: all strings are NUL-terminated and outlive the call.
+    unsafe {
+        let mut bilgi: SHELLEXECUTEINFOW = std::mem::zeroed();
+        bilgi.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        bilgi.fMask = SEE_MASK_NOCLOSEPROCESS;
+        bilgi.lpVerb = fiil.as_ptr();
+        bilgi.lpFile = dosya.as_ptr();
+        bilgi.lpParameters = parametre.as_ptr();
+        bilgi.nShow = SW_HIDE;
+        if ShellExecuteExW(&mut bilgi) == 0 {
+            return Err(if GetLastError() == ERROR_CANCELLED {
+                "Başlatma iptal edildi.".into()
+            } else {
+                "Sunshine başlatılamadı.".into()
+            });
+        }
+        if bilgi.hProcess.is_null() {
+            return Err("Sunshine başlatılamadı.".into());
+        }
+        let mut kod = 1u32;
+        let bitti = WaitForSingleObject(bilgi.hProcess, 30_000) == 0
+            && GetExitCodeProcess(bilgi.hProcess, &mut kod) != 0;
+        CloseHandle(bilgi.hProcess);
+        if bitti && (kod == 0 || kod == ZATEN_CALISIYOR) {
+            Ok(())
+        } else {
+            Err("Sunshine başlatılamadı.".into())
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn servis_baslat(_: &str) -> Result<(), String> {
+    Err("Yalnız Windows'ta".into())
+}
+
+/// Starts the installed Sunshine service; Windows asks for administrator approval (UAC).
+pub fn baslat() -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("Yalnız Windows'ta".into());
+    }
+    let ad = servis_adi_sec(kurulum()?.servis_adi.as_deref()).ok_or("Sunshine başlatılamadı.")?;
+    servis_baslat(ad)
 }
 
 /// Sunshine uses a self-signed identity without a localhost SAN. Pin its exact
@@ -431,6 +505,20 @@ mod tests {
             ayar("origin_web_ui_allowed = pc\r\n", "origin_web_ui_allowed"),
             Some("pc")
         );
+    }
+
+    #[test]
+    fn servis_adi_yalniz_bilinenlerden_secilir() {
+        assert_eq!(servis_adi_sec(Some("SunshineService")), Some("SunshineService"));
+        assert_eq!(servis_adi_sec(Some("SunshineSvc")), Some("SunshineSvc"));
+        assert_eq!(servis_adi_sec(Some("x & calc")), None);
+        assert_eq!(servis_adi_sec(None), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn windows_disinda_baslatma_hata_verir() {
+        assert_eq!(baslat(), Err("Yalnız Windows'ta".into()));
     }
 
     #[test]

@@ -12,3 +12,4 @@
 2026-12-01 · 1.10.25: release/1.10.24 birleşti, Oyun Modu kartı + Glory Glass oyun/Sunshine ekranları, sahte ölçüm kaldırıldı · feature/game-mode (push yok)
 2026-12-01 · Windows başlık çubuğu Glory Glass sarı-siyah (DWM) · derleme geçti, görsel test yok (feature/game-mode, push yok)
 2026-12-01 · AfuDesk Oyun Modu: gercek RTT olcumu (TCP 47989) + Ctrl+F gosterge + Moonlight performans katmani · commit feature/game-mode
+2026-12-01 · AfuDesk Sunshine sayfasına servis durmuşken 'Sunshine'ı başlat' düğmesi (UAC runas sc start) · commit feature/game-mode (push yok)

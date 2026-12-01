@@ -168,6 +168,10 @@ pub fn oyun_olcum_durdur() {
     OLCUM_NO.fetch_add(1, Ordering::SeqCst);
 }
 
+pub fn sunshine_baslat() -> anyhow::Result<()> {
+    sunshine::baslat().map_err(anyhow::Error::msg)
+}
+
 pub fn sunshine_pin(
     kullanici: String,
     parola: String,

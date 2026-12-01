@@ -44,6 +44,9 @@ Stream<OyunOlcum> oyunOlcum({required String hedef}) =>
 Future<void> oyunOlcumDurdur() =>
     RustLib.instance.api.crateApiOyunOyunOlcumDurdur();
 
+Future<void> sunshineBaslat() =>
+    RustLib.instance.api.crateApiOyunSunshineBaslat();
+
 Future<String?> sunshinePin({
   required String kullanici,
   required String parola,
