@@ -3,3 +3,4 @@
 2026-11-30 · ipucu alt çubuğu kapatmıyor (UX) · v1.10.22
 2026-11-30 · geri çıkınca tekrar bağlanamama: kapat() Tokio dışı panik + kilit zehirlenmesi düzeltildi · v1.10.23
 2026-11-30 · geri çıkınca tekrar bağlanamama düzeltildi + kabul testleri geçti · v1.10.23 yayında
+2026-12-01 · WGC on_closed/xcap yedeği, zehirli kilit kurtarma, MTA spawn_blocking cable_var, ölü mikrofon işçisi temizliği · 216/216 Rust testi geçti

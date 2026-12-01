@@ -73,8 +73,20 @@ pub mod masaustu {
 
     #[cfg(windows)]
     pub struct WgcYakalayici {
-        kare: std::sync::Arc<(std::sync::Mutex<Option<(Goruntu, u64)>>, std::sync::Condvar)>,
+        ortak: std::sync::Arc<WgcOrtak>,
         kontrol: Option<windows_capture::capture::CaptureControl<WgcIsleyici, WgcHata>>,
+        /// Son tüketilen kare: ekran değişmediğinde WGC yeni kare vermez, bu yeniden kullanılır.
+        son: Option<Goruntu>,
+        /// WGC oturumu kapanınca (kilit ekranı, ekran değişimi) yakalama xcap'e düşer.
+        yedek: Option<XcapYakalayici>,
+    }
+
+    /// WGC iş parçacığıyla paylaşılan durum: en yeni kare ve kapanış bayrağı.
+    #[cfg(windows)]
+    pub struct WgcOrtak {
+        kare: std::sync::Mutex<Option<(Goruntu, u64)>>,
+        kosul: std::sync::Condvar,
+        kapandi: std::sync::atomic::AtomicBool,
     }
 
     #[cfg(windows)]
@@ -95,18 +107,18 @@ pub mod masaustu {
 
     #[cfg(windows)]
     struct WgcIsleyici {
-        kare: std::sync::Arc<(std::sync::Mutex<Option<(Goruntu, u64)>>, std::sync::Condvar)>,
+        ortak: std::sync::Arc<WgcOrtak>,
     }
 
     #[cfg(windows)]
     impl windows_capture::capture::GraphicsCaptureApiHandler for WgcIsleyici {
-        type Flags = std::sync::Arc<(std::sync::Mutex<Option<(Goruntu, u64)>>, std::sync::Condvar)>;
+        type Flags = std::sync::Arc<WgcOrtak>;
         type Error = WgcHata;
 
         fn new(
             ctx: windows_capture::capture::Context<Self::Flags>,
         ) -> std::result::Result<Self, Self::Error> {
-            Ok(Self { kare: ctx.flags })
+            Ok(Self { ortak: ctx.flags })
         }
 
         fn on_frame_arrived(
@@ -120,8 +132,7 @@ pub mod masaustu {
             let tampon = frame.buffer()?;
             let mut duz = Vec::new();
             let piksel = tampon.as_nopadding_buffer(&mut duz).to_vec();
-            let (kilit, kosul) = &*self.kare;
-            *kilit.lock().unwrap() = Some((
+            *self.ortak.kare.lock().unwrap_or_else(|e| e.into_inner()) = Some((
                 Goruntu {
                     genislik,
                     yukseklik,
@@ -129,7 +140,18 @@ pub mod masaustu {
                 },
                 yakalama_ms,
             ));
-            kosul.notify_all();
+            self.ortak.kosul.notify_all();
+            Ok(())
+        }
+
+        fn on_closed(&mut self) -> std::result::Result<(), Self::Error> {
+            {
+                let _kare = self.ortak.kare.lock().unwrap_or_else(|e| e.into_inner());
+                self.ortak
+                    .kapandi
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            self.ortak.kosul.notify_all();
             Ok(())
         }
     }
@@ -145,8 +167,11 @@ pub mod masaustu {
                     MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
                 },
             };
-            let kare =
-                std::sync::Arc::new((std::sync::Mutex::new(None), std::sync::Condvar::new()));
+            let ortak = std::sync::Arc::new(WgcOrtak {
+                kare: std::sync::Mutex::new(None),
+                kosul: std::sync::Condvar::new(),
+                kapandi: std::sync::atomic::AtomicBool::new(false),
+            });
             let ayarlar = Settings::new(
                 Monitor::primary()?,
                 CursorCaptureSettings::Default,
@@ -155,12 +180,14 @@ pub mod masaustu {
                 MinimumUpdateIntervalSettings::Default,
                 DirtyRegionSettings::Default,
                 ColorFormat::Rgba8,
-                kare.clone(),
+                ortak.clone(),
             );
             let kontrol = WgcIsleyici::start_free_threaded(ayarlar)?;
             Ok(Self {
-                kare,
+                ortak,
                 kontrol: Some(kontrol),
+                son: None,
+                yedek: None,
             })
         }
     }
@@ -172,13 +199,51 @@ pub mod masaustu {
         }
 
         fn yakala_zamanli(&mut self) -> Result<(Goruntu, u64)> {
-            let (kilit, kosul) = &*self.kare;
-            let kare = kilit.lock().unwrap();
-            let (kare, _) = kosul
-                .wait_timeout_while(kare, std::time::Duration::from_millis(500), |v| v.is_none())
-                .unwrap();
-            kare.clone()
-                .ok_or_else(|| anyhow::anyhow!("WGC ilk kareyi 500 ms içinde vermedi"))
+            if let Some(yedek) = self.yedek.as_mut() {
+                if let Ok(sonuc) = yedek.yakala_zamanli() {
+                    return Ok(sonuc);
+                }
+                self.yedek = None;
+            }
+            // İlk kare için WGC'ye süre tanı; sonrasında kısa bekle (değişmeyen ekran yeni kare vermez).
+            let bekleme = std::time::Duration::from_millis(if self.son.is_none() { 500 } else { 50 });
+            let ortak = &*self.ortak;
+            let (yeni, kapandi) = {
+                let kare = ortak.kare.lock().unwrap_or_else(|e| e.into_inner());
+                let (mut kare, _) = ortak
+                    .kosul
+                    .wait_timeout_while(kare, bekleme, |v| {
+                        v.is_none() && !ortak.kapandi.load(std::sync::atomic::Ordering::SeqCst)
+                    })
+                    .unwrap_or_else(|e| e.into_inner());
+                (
+                    kare.take(),
+                    ortak.kapandi.load(std::sync::atomic::Ordering::SeqCst),
+                )
+            };
+            let bitti = kapandi || self.kontrol.as_ref().is_none_or(|k| k.is_finished());
+            if bitti {
+                log::warn!("WGC yakalama kapandı; xcap yakalamaya geçiliyor.");
+                self.son = None;
+                if let Some(kontrol) = self.kontrol.take() {
+                    if let Err(hata) = kontrol.stop() {
+                        log::warn!("WGC durdurma sırasında hata: {hata}");
+                    }
+                }
+                let mut yedek = XcapYakalayici::new()?;
+                let sonuc = yedek.yakala_zamanli()?;
+                self.yedek = Some(yedek);
+                return Ok(sonuc);
+            }
+            if let Some((goruntu, yakalama_ms)) = yeni {
+                self.son = Some(goruntu.clone());
+                return Ok((goruntu, yakalama_ms));
+            }
+            match &self.son {
+                // Ekran değişmedi: son kare hâlâ güncel görüntüdür.
+                Some(goruntu) => Ok((goruntu.clone(), unix_ms())),
+                None => anyhow::bail!("WGC ilk kareyi 500 ms içinde vermedi"),
+            }
         }
     }
 
@@ -662,6 +727,48 @@ pub mod masaustu {
             }
             let xcap_ms = basla.elapsed().as_secs_f64() * 1000.0 / 30.0;
             eprintln!("WGC ortalama: {wgc_ms:.2} ms/kare; xcap ortalama: {xcap_ms:.2} ms/kare");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn wgc_kare_tuketilir_ve_kapanista_xcape_duser() {
+            use windows_capture::capture::GraphicsCaptureApiHandler;
+
+            let mut wgc = WgcYakalayici::new().expect("WGC başlatılamadı");
+            let son_sure = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            loop {
+                match wgc.yakala_zamanli() {
+                    Ok((g, _)) => {
+                        assert!(g.genislik > 0 && g.yukseklik > 0);
+                        break;
+                    }
+                    Err(_) if std::time::Instant::now() < son_sure => {}
+                    Err(e) => panic!("WGC ilk kareyi 15 saniyede vermedi: {e}"),
+                }
+            }
+            assert!(
+                wgc.ortak
+                    .kare
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_none(),
+                "yakala_zamanli() son kareyi take ile tüketmeli"
+            );
+            assert!(wgc.son.is_some());
+
+            wgc.kontrol
+                .as_ref()
+                .expect("WGC kontrolü açık olmalı")
+                .callback()
+                .lock()
+                .on_closed()
+                .expect("on_closed hatası");
+
+            let (yedek_kare, _) = wgc.yakala_zamanli().expect("kapanışta xcap yedeğine düşmeli");
+            assert!(yedek_kare.genislik > 0 && yedek_kare.yukseklik > 0);
+            assert!(wgc.yedek.is_some());
+            assert!(wgc.kontrol.is_none());
+            assert!(wgc.son.is_none());
         }
 
         #[test]

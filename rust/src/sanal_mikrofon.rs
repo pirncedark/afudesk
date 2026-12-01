@@ -353,7 +353,7 @@ impl Mikrofon {
         }
     }
     pub fn uygula(&mut self, g: &Girdi) -> Result<()> {
-        if let Some(hata) = self.hata.lock().unwrap().take() {
+        if let Some(hata) = self.hata.lock().unwrap_or_else(|e| e.into_inner()).take() {
             anyhow::bail!(hata);
         }
         match g {
@@ -373,7 +373,17 @@ impl Mikrofon {
                         self.isci = Some((tx, isci));
                     }
                     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                    self.isci.as_ref().unwrap().0.send(Komut::Ac(tx))?;
+                    if self
+                        .isci
+                        .as_ref()
+                        .expect("isci")
+                        .0
+                        .send(Komut::Ac(tx))
+                        .is_err()
+                    {
+                        self.durdur();
+                        anyhow::bail!(SES_UYARISI);
+                    }
                     let sonuc = rx
                         .recv()
                         .map_err(|_| anyhow::anyhow!(SES_UYARISI))
@@ -389,13 +399,19 @@ impl Mikrofon {
                 if let Some((tx, _)) = &self.isci {
                     match tx.try_send(Komut::Ses(b.clone())) {
                         Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => {}
-                        Err(_) => anyhow::bail!(SES_UYARISI),
+                        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                            self.durdur();
+                            anyhow::bail!(SES_UYARISI);
+                        }
                     }
                 }
             }
             Girdi::SesKapat => {
                 if let Some((tx, _)) = &self.isci {
-                    tx.send(Komut::Kapat)?;
+                    if tx.send(Komut::Kapat).is_err() {
+                        self.durdur();
+                        anyhow::bail!(SES_UYARISI);
+                    }
                 }
             }
             _ => {}
@@ -441,7 +457,7 @@ fn isci(
             if let Err(e) = s.tick(simdi) {
                 log::warn!("Telefon mikrofonu: {e}");
                 let _ = s.geri_yukle();
-                *hata.lock().unwrap() = Some(SES_UYARISI.into());
+                *hata.lock().unwrap_or_else(|e| e.into_inner()) = Some(SES_UYARISI.into());
             }
             tick += Duration::from_millis(10);
             if tick <= simdi {
@@ -1210,5 +1226,33 @@ mod testler {
             kullanici_uyarisi(&anyhow::anyhow!("COM hata 0x123")),
             SES_UYARISI
         );
+    }
+
+    #[test]
+    fn olu_isci_send_hatasinda_durdurulur() {
+        let olu_isci = || {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let handle = std::thread::spawn(move || drop(rx));
+            while !handle.is_finished() {
+                std::thread::yield_now();
+            }
+            (tx, handle)
+        };
+
+        let mut mik = Mikrofon::default();
+        mik.isci = Some(olu_isci());
+        assert!(mik.uygula(&Girdi::Ses(vec![0; 640])).is_err());
+        assert!(mik.isci.is_none(), "Ses send hatasında ölü işçi temizlenmeli");
+
+        mik.isci = Some(olu_isci());
+        assert!(mik.uygula(&Girdi::SesKapat).is_err());
+        assert!(mik.isci.is_none(), "SesKapat send hatasında ölü işçi temizlenmeli");
+
+        #[cfg(windows)]
+        {
+            mik.isci = Some(olu_isci());
+            assert!(mik.uygula(&Girdi::SesAc).is_err());
+            assert!(mik.isci.is_none(), "SesAc send hatasında ölü işçi temizlenmeli");
+        }
     }
 }
