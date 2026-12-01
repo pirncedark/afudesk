@@ -17,3 +17,4 @@
 2026-12-01 · AfuDesk oyun/sunshine tarama-2 bulguları düzeltildi (rust 1-8, ui 5/6/8/10) · feature/game-mode commit, push yok
 2026-12-01 · AfuDesk Android Google girisi bulgulari 1,2,3,4,7,9 duzeltildi · fix/google-android commit, push yok
 2026-12-01 · AfuDesk 1.10.25 3. tur tarama bulgulari duzeltildi (nonce, istemci, singleTop, oyun IP) · commit 3tur
+2026-12-01 · AfuDesk: kopuk sonrası Yeniden bağlan (host devam penceresi) + Bağlantıyı kes cam stil · commit yerel, push yok

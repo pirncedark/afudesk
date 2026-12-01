@@ -1218,6 +1218,54 @@ async fn kapatip_ayni_cihaza_tekrar_baglanir() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn kopuktan_sonra_yeniden_baglan_dugmesi_devam_penceresinde_de_baglanir() {
+    // Kullanıcı hatası (1 Ara): bağlantı istemeden kopunca host `DEVAM_SURESI` boyunca
+    // yalnız devam jetonu bekler; oturum ekranındaki "Yeniden bağlan" ise yeni bir
+    // kayıtlı bağlantı açar ve "başka bir bağlantıda" diye reddediliyordu.
+    let (hv, iv) = (gecici_klasor("host_veri"), gecici_klasor("iz_veri"));
+    let fab = Arc::new(SahteFabrika::new(64, 48));
+    let mut h = host::baslat(kayitli_ayar("909090", &hv), fab).await.unwrap();
+    let kayit = eslestir(&mut h, &iv).await;
+    let mut i = izleyici::kayitli_baglan(&kayit.host_kimlik, &iv, "Veli", None)
+        .await
+        .unwrap();
+    olay_bekle(&mut h, |o| matches!(o, HostOlay::Istek { .. })).await;
+    h.komut(HostKomut::Kabul(izinler_kontrollu())).await;
+    iz_bekle(&mut i, |o| matches!(o, IzleyiciOlay::Kare { .. })).await;
+    // Ağ koptu, izleyici vazgeçti: host devam penceresine girer.
+    i.yeniden_baglan();
+    i.kapat();
+    olay_bekle(&mut h, |o| matches!(o, HostOlay::YenidenBekleniyor)).await;
+    for tur in 0..2 {
+        let mut i2 = izleyici::kayitli_baglan(&kayit.host_kimlik, &iv, "Veli", None)
+            .await
+            .unwrap();
+        match kayitli_sonuc(&mut i2).await {
+            IzleyiciOlay::Kabul { .. } => {}
+            o => panic!("tur {tur}: yeniden bağlan kabul yerine {o:?}"),
+        }
+        iz_bekle(&mut i2, |o| matches!(o, IzleyiciOlay::Kare { .. })).await;
+        // İkinci turda da (bu kez temiz kapanış) yeniden bağlanılabilmeli.
+        i2.kapat();
+        olay_bekle(&mut h, |o| matches!(o, HostOlay::Koptu { .. })).await;
+        if tur == 0 {
+            // Temiz kapanış sonrası host yeni kod üretir; Istek ile normal yol.
+            let mut i3 = izleyici::kayitli_baglan(&kayit.host_kimlik, &iv, "Veli", None)
+                .await
+                .unwrap();
+            olay_bekle(&mut h, |o| matches!(o, HostOlay::Istek { .. })).await;
+            h.komut(HostKomut::Kabul(izinler_kontrollu())).await;
+            match kayitli_sonuc(&mut i3).await {
+                IzleyiciOlay::Kabul { .. } => {}
+                o => panic!("temiz kapanış sonrası: {o:?}"),
+            }
+            i3.kapat();
+            break;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn kayitli_cihaz_onaysiz_baglanamaz() {
     let (hv, iv) = (gecici_klasor("host_veri"), gecici_klasor("iz_veri"));
     let mut h = host::baslat(

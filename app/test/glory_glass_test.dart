@@ -442,6 +442,33 @@ void main() {
       },
     );
 
+    testWidgets('oturum: Baglantiyi kes dugmesi cam zeminli kirmizi metin, dolgusuz', (
+      t,
+    ) async {
+      t.view.physicalSize = const Size(1200, 800);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final m = SahteMotor();
+      await t.pumpWidget(
+        MaterialApp(
+          theme: afuTema(),
+          home: OturumSayfasi(motor: m, kod: 'AFU2.x', parola: '123456'),
+        ),
+      );
+      m.izleyici.add(IzleyiciOlay('kabul', kontrol: true));
+      await t.pump();
+      final kes = find.byKey(const Key('oturum_kes'));
+      expect(kes, findsOneWidget);
+      expect(find.byType(FilledButton), findsNothing);
+      final btn = t.widget<OutlinedButton>(kes);
+      expect(
+        btn.style!.foregroundColor!.resolve(<WidgetState>{}),
+        Renk.tehlike,
+      );
+      expect(t.getSize(kes).height, greaterThanOrEqualTo(48));
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets(
       'bulaniksiz yuzen cam BackdropFilter kullanmaz, varsayilan kullanir',
       (t) async {

@@ -1831,21 +1831,31 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
             Padding(
               padding: const EdgeInsets.only(right: 12),
               child: dar
-                  ? IconButton.filled(
+                  ? IconButton(
                       key: const Key('oturum_kes'),
                       tooltip: 'Bağlantıyı kes',
                       style: IconButton.styleFrom(
-                        backgroundColor: Renk.tehlike,
-                        foregroundColor: Colors.white,
+                        backgroundColor: Renk.tehlike.withValues(alpha: 0.14),
+                        foregroundColor: Renk.tehlike,
+                        side: BorderSide(
+                          color: Renk.tehlike.withValues(alpha: 0.55),
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
                       ),
                       onPressed: () => Navigator.pop(context),
                       icon: const Icon(Icons.link_off, size: 18),
                     )
-                  : FilledButton.icon(
+                  : OutlinedButton.icon(
                       key: const Key('oturum_kes'),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: Renk.tehlike,
-                        foregroundColor: Colors.white,
+                      // Yıkıcı eylem: cam zemin + kırmızı metin/ikon (Apple HIG).
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: Renk.tehlike.withValues(alpha: 0.14),
+                        foregroundColor: Renk.tehlike,
+                        side: BorderSide(
+                          color: Renk.tehlike.withValues(alpha: 0.55),
+                        ),
                         minimumSize: const Size(48, 48),
                       ),
                       onPressed: () => Navigator.pop(context),

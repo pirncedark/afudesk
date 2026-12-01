@@ -640,6 +640,8 @@ struct DevamBilgisi {
     izinler: Izinler,
     ad: String,
     jeton_omru: Duration,
+    /// Kayıtlı cihaz jetonunu doğrulamak için host veri klasörü.
+    veri: Option<PathBuf>,
 }
 
 /// Kodla ilk kez bağlanan izleyiciye verilecek kayıt bilgisi (veri klasörü varsa).
@@ -1000,9 +1002,26 @@ async fn oturum(
             reddet(&mut w, c, OTURUM_BITTI).await;
             return Oturum::Reddedildi;
         }
-        (Ok(Ok(Some(Kontrol::MerhabaKayitli { .. }))), Giris::Devam(_)) => {
-            reddet(&mut w, c, MESGUL).await;
-            return Oturum::Reddedildi;
+        (Ok(Ok(Some(Kontrol::MerhabaKayitli { jeton, .. }))), Giris::Devam(d)) => {
+            // Oturum ekranındaki "Yeniden bağlan" yeni bir kayıtlı bağlantı açar. Aynı cihaz
+            // geçerli kayıt jetonuyla dönüyorsa devam sayılır (onay yeniden sorulmaz);
+            // başkası penceredeyken meşgul kalır.
+            let izleyici = ag::kimlik_metni(c.remote_id());
+            let gecerli = c.remote_id() == d.kimlik
+                && d.veri.as_ref().is_some_and(|v| {
+                    guvenilen::oku(&guvenilen::kayit_yolu(v))
+                        .hostlar
+                        .iter()
+                        .any(|h| {
+                            h.izleyici_kimlik == izleyici
+                                && guvenilen::jeton_dogrula(&jeton, &h.jeton_sha256)
+                        })
+                });
+            if !gecerli {
+                reddet(&mut w, c, MESGUL).await;
+                return Oturum::Reddedildi;
+            }
+            (d.ad.clone(), Some(d.izinler.clone()), Tur::Devam)
         }
         (Ok(Ok(Some(Kontrol::Merhaba { .. }))), Giris::Devam(_)) => {
             reddet(&mut w, c, KOD_GECERSIZ).await;
@@ -1049,6 +1068,10 @@ async fn oturum(
         izinler: izinler.clone(),
         ad: ad.clone(),
         jeton_omru: DEVAM_SURESI,
+        veri: match &giris {
+            Giris::Yeni { kayit, .. } => kayit.map(|k| k.veri.clone()),
+            Giris::Devam(d) => d.veri.clone(),
+        },
     };
     // Bağlantı istemeden koptuysa izleyici geri dönebilsin; kapatıldıysa oturum biter.
     let kopus = |sebep: &str| {
