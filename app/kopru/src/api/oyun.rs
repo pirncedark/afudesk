@@ -11,6 +11,7 @@ pub struct OyunBilgi {
     pub sunshine_kurulu: bool,
     pub yonetim_portu: Option<u16>,
     pub sunshine_yerel: bool,
+    pub kurulum_surumu: String,
     pub sunshine_surum: Option<String>,
     pub servis_calisiyor: Option<bool>,
     pub kodlayicilar: Vec<String>,
@@ -27,6 +28,7 @@ pub fn oyun_durum() -> anyhow::Result<OyunBilgi> {
         sunshine_kurulu: durum.kurulu,
         yonetim_portu: durum.yonetim_portu,
         sunshine_yerel: durum.yalniz_yerel == Some(true),
+        kurulum_surumu: sunshine::SABIT_SURUM.into(),
         sunshine_surum: durum.surum,
         servis_calisiyor: durum.servis_calisiyor,
         kodlayicilar: durum.encoder_adaylari,
@@ -313,6 +315,10 @@ pub fn oyun_olcum(hedef: String, oturum_no: u32, olaylar: StreamSink<OyunOlcum>)
 /// Yalniz verilen oturumu (ve eskilerini) durdurur; daha yeni oturuma dokunmaz.
 pub fn oyun_olcum_durdur(oturum_no: u32) {
     OLCUM_DURDURULAN.fetch_max(u64::from(oturum_no), Ordering::SeqCst);
+}
+
+pub fn sunshine_kur() -> anyhow::Result<()> {
+    sunshine::kur().map_err(anyhow::Error::msg)
 }
 
 pub fn sunshine_baslat() -> anyhow::Result<()> {

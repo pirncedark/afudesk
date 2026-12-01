@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `akis_adresi`, `baslat`, `hedef_adresi`, `kilitle`, `lan_sirasi`, `link_local_mi`, `olcum_suruyor`
+// These functions are ignored because they are not marked as `pub`: `aday_adresler`, `akis_adresi`, `baslat`, `hedef_adresi`, `ilk_yanit_veren`, `kilitle`, `lan_sirasi`, `link_local_mi`, `olcum_suruyor`, `tekil_kayit`, `ulasilabilir_adres`, `yerel_arayuz_mi`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`
 
 Future<bool> moonlightKurulu() =>
@@ -49,6 +49,8 @@ Stream<OyunOlcum> oyunOlcum({required String hedef, required int oturumNo}) =>
 Future<void> oyunOlcumDurdur({required int oturumNo}) =>
     RustLib.instance.api.crateApiOyunOyunOlcumDurdur(oturumNo: oturumNo);
 
+Future<void> sunshineKur() => RustLib.instance.api.crateApiOyunSunshineKur();
+
 Future<void> sunshineBaslat() =>
     RustLib.instance.api.crateApiOyunSunshineBaslat();
 
@@ -69,6 +71,7 @@ class OyunBilgi {
   final bool sunshineKurulu;
   final int? yonetimPortu;
   final bool sunshineYerel;
+  final String kurulumSurumu;
   final String? sunshineSurum;
   final bool? servisCalisiyor;
   final List<String> kodlayicilar;
@@ -78,6 +81,7 @@ class OyunBilgi {
     required this.sunshineKurulu,
     this.yonetimPortu,
     required this.sunshineYerel,
+    required this.kurulumSurumu,
     this.sunshineSurum,
     this.servisCalisiyor,
     required this.kodlayicilar,
@@ -89,6 +93,7 @@ class OyunBilgi {
       sunshineKurulu.hashCode ^
       yonetimPortu.hashCode ^
       sunshineYerel.hashCode ^
+      kurulumSurumu.hashCode ^
       sunshineSurum.hashCode ^
       servisCalisiyor.hashCode ^
       kodlayicilar.hashCode;
@@ -102,6 +107,7 @@ class OyunBilgi {
           sunshineKurulu == other.sunshineKurulu &&
           yonetimPortu == other.yonetimPortu &&
           sunshineYerel == other.sunshineYerel &&
+          kurulumSurumu == other.kurulumSurumu &&
           sunshineSurum == other.sunshineSurum &&
           servisCalisiyor == other.servisCalisiyor &&
           kodlayicilar == other.kodlayicilar;

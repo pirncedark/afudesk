@@ -218,15 +218,16 @@ fn servis_adi_sec(ad: Option<&str>) -> Option<&'static str> {
 }
 
 #[cfg(windows)]
-fn servis_baslat(ad: &str) -> Result<(), String> {
+fn yetkili_calistir(arac: &str, parametre: &str, zaman_asimi: u32) -> Result<u32, ()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED},
+        Foundation::{CloseHandle, GetLastError},
         System::Threading::{GetExitCodeProcess, WaitForSingleObject},
-        UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW},
+        UI::Shell::{
+            SHGetFolderPathW, ShellExecuteExW, CSIDL_SYSTEM, SEE_MASK_NOCLOSEPROCESS,
+            SHELLEXECUTEINFOW,
+        },
     };
-    const SW_HIDE: i32 = 0;
-    const ZATEN_CALISIYOR: u32 = 1056;
     let genis = |s: &str| {
         std::ffi::OsStr::new(s)
             .encode_wide()
@@ -234,15 +235,24 @@ fn servis_baslat(ad: &str) -> Result<(), String> {
             .collect::<Vec<u16>>()
     };
     let fiil = genis("runas");
-    let Some(kok) = std::env::var_os("SystemRoot") else {
-        return Err("Sunshine başlatılamadı.".into());
-    };
-    let sc = PathBuf::from(kok).join(r"System32\sc.exe");
-    if !sc.is_file() {
-        return Err("Sunshine başlatılamadı.".into());
+    let mut sistem = [0u16; 260];
+    // Resolve the system folder independently of the caller's environment.
+    if unsafe {
+        SHGetFolderPathW(
+            std::ptr::null_mut(),
+            CSIDL_SYSTEM as i32,
+            std::ptr::null_mut(),
+            0,
+            sistem.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return Err(());
     }
-    let dosya = genis(&sc.to_string_lossy());
-    let parametre = genis(&format!("start {ad}"));
+    let uzunluk = sistem.iter().position(|c| *c == 0).ok_or(())?;
+    let dizin = String::from_utf16(&sistem[..uzunluk]).map_err(|_| ())?;
+    let dosya = genis(&format!("{dizin}\\{arac}"));
+    let parametre = genis(parametre);
     // SAFETY: all strings are NUL-terminated and outlive the call.
     unsafe {
         let mut bilgi: SHELLEXECUTEINFOW = std::mem::zeroed();
@@ -251,28 +261,153 @@ fn servis_baslat(ad: &str) -> Result<(), String> {
         bilgi.lpVerb = fiil.as_ptr();
         bilgi.lpFile = dosya.as_ptr();
         bilgi.lpParameters = parametre.as_ptr();
-        bilgi.nShow = SW_HIDE;
+        bilgi.lpDirectory = sistem.as_ptr();
+        bilgi.nShow = 0;
         if ShellExecuteExW(&mut bilgi) == 0 {
-            return Err(if GetLastError() == ERROR_CANCELLED {
-                "Başlatma iptal edildi.".into()
-            } else {
-                "Sunshine başlatılamadı.".into()
-            });
+            return match GetLastError() {
+                1223 => Ok(1223),
+                _ => Err(()),
+            };
         }
         if bilgi.hProcess.is_null() {
-            return Err("Sunshine başlatılamadı.".into());
+            return Err(());
         }
         let mut kod = 1u32;
-        let bitti = WaitForSingleObject(bilgi.hProcess, 30_000) == 0
+        let bitti = WaitForSingleObject(bilgi.hProcess, zaman_asimi) == 0
             && GetExitCodeProcess(bilgi.hProcess, &mut kod) != 0;
         CloseHandle(bilgi.hProcess);
-        if bitti && (kod == 0 || kod == ZATEN_CALISIYOR) {
-            Ok(())
-        } else {
-            Err("Sunshine başlatılamadı.".into())
-        }
+        bitti.then_some(kod).ok_or(())
     }
 }
+
+#[cfg(windows)]
+fn servis_baslat(ad: &str) -> Result<(), String> {
+    match yetkili_calistir("sc.exe", &format!("start {ad}"), 30_000) {
+        Ok(0 | 1056) => Ok(()),
+        Ok(1223) => Err("Başlatma iptal edildi.".into()),
+        _ => Err("Sunshine başlatılamadı.".into()),
+    }
+}
+
+pub const SABIT_SURUM: &str = "v2026.914.233613";
+
+fn kurulum_sonucu(sonuc: Result<u32, ()>) -> Result<(), String> {
+    match sonuc {
+        Ok(0) => Ok(()),
+        Ok(1223) => Err("Kurulum iptal edildi, hazır olduğunda yeniden dene.".into()),
+        Ok(20) => Err("Bu bilgisayar desteklenmiyor, 64 bit Windows kullan.".into()),
+        Ok(21) => Err("Kurulum dosyası indirilemedi, bağlantını kontrol edip yeniden dene.".into()),
+        Ok(22) => Err("Kurulum dosyası doğrulanamadı, yeniden dene.".into()),
+        Ok(24) => Err("Yayın hizmeti başlatılamadı, bilgisayarı yeniden başlatıp dene.".into()),
+        _ => Err("Oyun yayını kurulamadı, yeniden dene.".into()),
+    }
+}
+
+#[cfg(windows)]
+pub fn kur() -> Result<(), String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    static KURULUM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _kilit = match KURULUM.try_lock() {
+        Ok(k) => k,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return Err("Kurulum sürüyor, tamamlanmasını bekle.".into());
+        }
+    };
+    let script = KURULUM_BETIGI.replace("@VERSION@", SABIT_SURUM);
+    let kod = STANDARD.encode(
+        script
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    kurulum_sonucu(yetkili_calistir(
+        r"WindowsPowerShell\v1.0\powershell.exe",
+        &format!("-NoLogo -NoProfile -NonInteractive -EncodedCommand {kod}"),
+        960_000,
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn kur() -> Result<(), String> {
+    Err("Oyun yayınını hazırlamak için Windows kullan.".into())
+}
+
+#[cfg(windows)]
+const KURULUM_BETIGI: &str = r#"
+$ErrorActionPreference = 'Stop'
+$arch = $env:PROCESSOR_ARCHITEW6432
+if (!$arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
+switch ($arch) {
+    AMD64 { $arch = 'AMD64'; $hash = '1d7fed8beecd5889dc7ff14cf9f42d6d38f37c3066c13c6c2a5f4e91847e0ccf' }
+    ARM64 { $arch = 'ARM64'; $hash = '1e211404b924fcf421657c71e1aaa95cf1f76e172cacf8ff8430beacc0e30e4a' }
+    default { exit 20 }
+}
+$url = "https://github.com/LizardByte/Sunshine/releases/download/@VERSION@/Sunshine-Windows-$arch-installer.msi"
+$exitCode = 21
+$dir = $null
+$msi = $null
+try {
+    if ([Net.ServicePointManager]::SecurityProtocol -ne [Net.SecurityProtocolType]::SystemDefault) {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    }
+    [void][Reflection.Assembly]::Load('System.Net.Http, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')
+    $http = [Net.Http.HttpClient]::new()
+    try {
+        $http.Timeout = [TimeSpan]::FromMinutes(5)
+        $http.MaxResponseContentBufferSize = 64MB
+        $bytes = $http.GetByteArrayAsync($url).GetAwaiter().GetResult()
+    } finally { $http.Dispose() }
+    $exitCode = 22
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $actual = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') }
+    finally { $sha.Dispose() }
+    if ($actual -ne $hash) { throw 'digest' }
+
+    # Stage verified bytes under Program Files so unprivileged users cannot swap the MSI.
+    $exitCode = 23
+    $dir = [IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'), 'AfuDesk-' + [Guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($dir)
+    $msi = [IO.Path]::Combine($dir, 'Sunshine.msi')
+    [IO.File]::WriteAllBytes($msi, $bytes)
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = [IO.Path]::Combine([Environment]::SystemDirectory, 'msiexec.exe')
+    $info.Arguments = '/i "' + $msi + '" /qn /norestart'
+    $info.WorkingDirectory = $dir
+    $info.UseShellExecute = $false
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        if (-not $process.WaitForExit(600000)) {
+            try { $process.Kill() } catch { }
+            throw 'timeout'
+        }
+        if ($process.ExitCode -notin 0,3010) { throw 'install' }
+    } finally { $process.Dispose() }
+
+    $exitCode = 24
+    [void][Reflection.Assembly]::Load('System.ServiceProcess, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')
+    $svc = $null
+    foreach ($name in 'SunshineService','SunshineSvc') {
+        $cand = [System.ServiceProcess.ServiceController]::new($name)
+        try {
+            $cand.Refresh()
+            if ($null -ne $cand.Status) { $svc = $cand; break }
+        } catch { }
+        $cand.Dispose()
+    }
+    if (!$svc) { throw 'service' }
+    try {
+        if ($svc.Status -eq 'Stopped') { $svc.Start() }
+        elseif ($svc.Status -eq 'Paused') { $svc.Continue() }
+        $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+    } finally { $svc.Dispose() }
+    $exitCode = 0
+} catch { } finally {
+    try { if ($msi -and [IO.File]::Exists($msi)) { [IO.File]::Delete($msi) } } catch { }
+    try { if ($dir -and [IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir) } } catch { }
+}
+exit $exitCode
+"#;
 
 #[cfg(not(windows))]
 fn servis_baslat(_: &str) -> Result<(), String> {
@@ -534,6 +669,18 @@ mod tests {
         assert_eq!(servis_adi_sec(Some("SunshineSvc")), Some("SunshineSvc"));
         assert_eq!(servis_adi_sec(Some("x & calc")), None);
         assert_eq!(servis_adi_sec(None), None);
+    }
+    #[test]
+    fn kurulum_sonucu_turkce_tek_cumle_doner() {
+        assert_eq!(kurulum_sonucu(Ok(0)), Ok(()));
+        for kod in [Ok(1223), Ok(20), Ok(21), Ok(22), Ok(23), Ok(24), Ok(1), Err(())] {
+            let mesaj = kurulum_sonucu(kod).unwrap_err();
+            assert!(!mesaj.is_empty() && !mesaj.contains('\n'), "mesaj: {mesaj}");
+        }
+        assert_eq!(
+            kurulum_sonucu(Ok(1223)).unwrap_err(),
+            "Kurulum iptal edildi, hazır olduğunda yeniden dene."
+        );
     }
 
     #[cfg(not(windows))]

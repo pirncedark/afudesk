@@ -68,7 +68,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -835406080;
+  int get rustContentHash => 1881758575;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -208,6 +208,8 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiOyunOyunOlcumDurdur({required int oturumNo});
 
   Future<void> crateApiOyunSunshineBaslat();
+
+  Future<void> crateApiOyunSunshineKur();
 
   Future<String?> crateApiOyunSunshinePin({
     required String kullanici,
@@ -1418,6 +1420,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "sunshine_baslat", argNames: []);
 
   @override
+  Future<void> crateApiOyunSunshineKur() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 41,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiOyunSunshineKurConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOyunSunshineKurConstMeta =>
+      const TaskConstMeta(debugName: "sunshine_kur", argNames: []);
+
+  @override
   Future<String?> crateApiOyunSunshinePin({
     required String kullanici,
     required String parola,
@@ -1435,7 +1464,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 41,
+            funcId: 42,
             port: port_,
           );
         },
@@ -1461,7 +1490,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 42)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 43)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1484,7 +1513,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(yol, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 43)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 44)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1719,16 +1748,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   OyunBilgi dco_decode_oyun_bilgi(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return OyunBilgi(
       moonlightKurulu: dco_decode_bool(arr[0]),
       sunshineKurulu: dco_decode_bool(arr[1]),
       yonetimPortu: dco_decode_opt_box_autoadd_u_16(arr[2]),
       sunshineYerel: dco_decode_bool(arr[3]),
-      sunshineSurum: dco_decode_opt_String(arr[4]),
-      servisCalisiyor: dco_decode_opt_box_autoadd_bool(arr[5]),
-      kodlayicilar: dco_decode_list_String(arr[6]),
+      kurulumSurumu: dco_decode_String(arr[4]),
+      sunshineSurum: dco_decode_opt_String(arr[5]),
+      servisCalisiyor: dco_decode_opt_box_autoadd_bool(arr[6]),
+      kodlayicilar: dco_decode_list_String(arr[7]),
     );
   }
 
@@ -2069,6 +2099,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_sunshineKurulu = sse_decode_bool(deserializer);
     var var_yonetimPortu = sse_decode_opt_box_autoadd_u_16(deserializer);
     var var_sunshineYerel = sse_decode_bool(deserializer);
+    var var_kurulumSurumu = sse_decode_String(deserializer);
     var var_sunshineSurum = sse_decode_opt_String(deserializer);
     var var_servisCalisiyor = sse_decode_opt_box_autoadd_bool(deserializer);
     var var_kodlayicilar = sse_decode_list_String(deserializer);
@@ -2077,6 +2108,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       sunshineKurulu: var_sunshineKurulu,
       yonetimPortu: var_yonetimPortu,
       sunshineYerel: var_sunshineYerel,
+      kurulumSurumu: var_kurulumSurumu,
       sunshineSurum: var_sunshineSurum,
       servisCalisiyor: var_servisCalisiyor,
       kodlayicilar: var_kodlayicilar,
@@ -2387,6 +2419,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.sunshineKurulu, serializer);
     sse_encode_opt_box_autoadd_u_16(self.yonetimPortu, serializer);
     sse_encode_bool(self.sunshineYerel, serializer);
+    sse_encode_String(self.kurulumSurumu, serializer);
     sse_encode_opt_String(self.sunshineSurum, serializer);
     sse_encode_opt_box_autoadd_bool(self.servisCalisiyor, serializer);
     sse_encode_list_String(self.kodlayicilar, serializer);

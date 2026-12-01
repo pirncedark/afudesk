@@ -8,6 +8,7 @@ import 'package:afudesk/src/rust/api/oyun.dart';
 import 'package:afudesk/src/rust/frb_generated.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show AnyhowException;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'sahte_motor.dart';
@@ -18,6 +19,15 @@ class _OyunKoprusu implements RustLibApi {
   Future<bool> crateApiOyunMoonlightKurulu() async => true;
 
   bool? servisCalisiyor;
+  int kurulum = 0;
+  Completer<void>? indirme;
+  @override
+  Future<void> crateApiOyunSunshineKur() async {
+    kurulum++;
+    await indirme?.future;
+    servisCalisiyor = true;
+  }
+
   int baslatma = 0;
   // >0: servis sunshineBaslat'tan sonra bu kadar durum sorgusu sonra ayağa kalkar.
   int gecKalkis = 0;
@@ -30,6 +40,7 @@ class _OyunKoprusu implements RustLibApi {
   }
 
   OyunBilgi _bilgi() => OyunBilgi(
+    kurulumSurumu: 'v-test',
     moonlightKurulu: true,
     sunshineKurulu: servisCalisiyor != null,
     sunshineYerel: false,
@@ -186,15 +197,54 @@ void main() {
   );
 
   testWidgets(
-    'Sunshine düğmesi yerel kurulum ekranını açar',
+    'Kurulum sürümü Gelişmiş bölümünde görünür ve ana düğme yayını hazırlar',
     (t) async {
-      await t.pumpWidget(
-        const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
-      );
-      await t.tap(find.byTooltip('Bu bilgisayarda Sunshine'));
+      addTearDown(() => kopru.servisCalisiyor = null);
+      await t.pumpWidget(const MaterialApp(home: Scaffold(body: SunshineDugmesi())));
+      await t.tap(find.byTooltip('Bu bilgisayarda oyun yayını'));
       await t.pumpAndSettle();
-      expect(find.text('Sunshine indir'), findsOneWidget);
-      expect(find.text('Eşleştir'), findsNothing);
+      expect(find.text('Elle indir'), findsNothing);
+      await t.tap(find.text('Gelişmiş'));
+      await t.pumpAndSettle();
+      expect(find.text('v-test'), findsOneWidget);
+      expect(find.text('Elle indir'), findsOneWidget);
+      final once = kopru.kurulum;
+      await t.tap(find.text('Oyun yayınını hazırla'));
+      await t.pumpAndSettle();
+      expect(kopru.kurulum, once + 1);
+      expect(find.text('Servis çalışıyor'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Kurulum beklerken düğme kilitlenir ve hata sonrası açılır',
+    (t) async {
+      final bekleme = Completer<void>();
+      kopru.indirme = bekleme;
+      addTearDown(() => kopru.indirme = null);
+      await t.pumpWidget(const MaterialApp(home: Scaffold(body: SunshineDugmesi())));
+      await t.tap(find.byTooltip('Bu bilgisayarda oyun yayını'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Oyun yayınını hazırla'));
+      await t.pump();
+      expect(t.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNull);
+      bekleme.completeError(Exception('MSI'));
+      await t.pumpAndSettle();
+      expect(find.text('Oyun yayını hazırlanamadı, yeniden dene.'), findsOneWidget);
+      expect(t.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNotNull);
+      final iptal = Completer<void>();
+      kopru.indirme = iptal;
+      await t.tap(find.text('Oyun yayınını hazırla'));
+      await t.pump();
+      iptal.completeError(
+        AnyhowException('Kurulum iptal edildi, hazır olduğunda yeniden dene.'),
+      );
+      await t.pumpAndSettle();
+      expect(
+        find.text('Kurulum iptal edildi, hazır olduğunda yeniden dene.'),
+        findsOneWidget,
+      );
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
@@ -207,7 +257,7 @@ void main() {
       await t.pumpWidget(
         const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
       );
-      await t.tap(find.byTooltip('Bu bilgisayarda Sunshine'));
+      await t.tap(find.byTooltip('Bu bilgisayarda oyun yayını'));
       await t.pumpAndSettle();
       expect(find.text('Sunshine’ı başlat'), findsOneWidget);
       await t.tap(find.text('Sunshine’ı başlat'));
@@ -232,7 +282,7 @@ void main() {
       await t.pumpWidget(
         const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
       );
-      await t.tap(find.byTooltip('Bu bilgisayarda Sunshine'));
+      await t.tap(find.byTooltip('Bu bilgisayarda oyun yayını'));
       await t.pumpAndSettle();
       await t.tap(find.text('Sunshine’ı başlat'));
       await t.pump();
@@ -263,7 +313,7 @@ void main() {
       await t.pumpWidget(
         const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
       );
-      await t.tap(find.byTooltip('Bu bilgisayarda Sunshine'));
+      await t.tap(find.byTooltip('Bu bilgisayarda oyun yayını'));
       await t.pumpAndSettle();
       await t.tap(find.text('Sunshine’ı başlat'));
       await t.pumpAndSettle();
@@ -346,7 +396,7 @@ void main() {
       await t.pumpWidget(
         const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
       );
-      await t.tap(find.byTooltip('Bu bilgisayarda Sunshine'));
+      await t.tap(find.byTooltip('Bu bilgisayarda oyun yayını'));
       await t.pumpAndSettle();
       expect(find.text('Servis çalışıyor'), findsOneWidget);
       expect(find.text('Sunshine’ı başlat'), findsNothing);

@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -835406080;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1881758575;
 
 // Section: executor
 
@@ -1443,6 +1443,40 @@ fn wire__crate__api__oyun__sunshine_baslat_impl(
         },
     )
 }
+fn wire__crate__api__oyun__sunshine_kur_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "sunshine_kur",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::oyun::sunshine_kur()?;
+                        std::result::Result::Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__oyun__sunshine_pin_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1844,6 +1878,7 @@ impl SseDecode for crate::api::oyun::OyunBilgi {
         let mut var_sunshineKurulu = <bool>::sse_decode(deserializer);
         let mut var_yonetimPortu = <Option<u16>>::sse_decode(deserializer);
         let mut var_sunshineYerel = <bool>::sse_decode(deserializer);
+        let mut var_kurulumSurumu = <String>::sse_decode(deserializer);
         let mut var_sunshineSurum = <Option<String>>::sse_decode(deserializer);
         let mut var_servisCalisiyor = <Option<bool>>::sse_decode(deserializer);
         let mut var_kodlayicilar = <Vec<String>>::sse_decode(deserializer);
@@ -1852,6 +1887,7 @@ impl SseDecode for crate::api::oyun::OyunBilgi {
             sunshine_kurulu: var_sunshineKurulu,
             yonetim_portu: var_yonetimPortu,
             sunshine_yerel: var_sunshineYerel,
+            kurulum_surumu: var_kurulumSurumu,
             sunshine_surum: var_sunshineSurum,
             servis_calisiyor: var_servisCalisiyor,
             kodlayicilar: var_kodlayicilar,
@@ -1954,7 +1990,8 @@ fn pde_ffi_dispatcher_primary_impl(
         38 => wire__crate__api__oyun__oyun_olcum_impl(port, ptr, rust_vec_len, data_len),
         39 => wire__crate__api__oyun__oyun_olcum_durdur_impl(port, ptr, rust_vec_len, data_len),
         40 => wire__crate__api__oyun__sunshine_baslat_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__oyun__sunshine_pin_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__oyun__sunshine_kur_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__oyun__sunshine_pin_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1981,8 +2018,8 @@ fn pde_ffi_dispatcher_sync_impl(
         31 => wire__crate__api__afudesk__kayitli_cihazlar_impl(ptr, rust_vec_len, data_len),
         32 => wire__crate__api__afudesk__kayitli_unut_impl(ptr, rust_vec_len, data_len),
         33 => wire__crate__api__afudesk__kayitli_yeniden_adla_impl(ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__afudesk__surum_impl(ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__afudesk__veri_klasoru_ayarla_impl(ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__afudesk__surum_impl(ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__afudesk__veri_klasoru_ayarla_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2120,6 +2157,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::oyun::OyunBilgi {
             self.sunshine_kurulu.into_into_dart().into_dart(),
             self.yonetim_portu.into_into_dart().into_dart(),
             self.sunshine_yerel.into_into_dart().into_dart(),
+            self.kurulum_surumu.into_into_dart().into_dart(),
             self.sunshine_surum.into_into_dart().into_dart(),
             self.servis_calisiyor.into_into_dart().into_dart(),
             self.kodlayicilar.into_into_dart().into_dart(),
@@ -2374,6 +2412,7 @@ impl SseEncode for crate::api::oyun::OyunBilgi {
         <bool>::sse_encode(self.sunshine_kurulu, serializer);
         <Option<u16>>::sse_encode(self.yonetim_portu, serializer);
         <bool>::sse_encode(self.sunshine_yerel, serializer);
+        <String>::sse_encode(self.kurulum_surumu, serializer);
         <Option<String>>::sse_encode(self.sunshine_surum, serializer);
         <Option<bool>>::sse_encode(self.servis_calisiyor, serializer);
         <Vec<String>>::sse_encode(self.kodlayicilar, serializer);
