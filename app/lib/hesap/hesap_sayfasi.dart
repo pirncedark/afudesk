@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../tema.dart';
+import '../pencere.dart';
 import '../sayfalar/oyun_modu.dart';
 import '../bilesenler/guncelle_karti.dart';
 import 'hesap_servisi.dart';
@@ -407,37 +408,46 @@ class HesapBaglantiSeridi extends StatelessWidget {
   Widget build(BuildContext context) => StreamBuilder<List<Cihaz>>(
     stream: servis.aktifBaglantilar,
     initialData: servis.baglantilar,
-    builder: (context, snapshot) => Column(
-      children: [
-        if ((snapshot.data ?? []).isNotEmpty)
-          CamKatman.yuzen(
-            kenarCubugu: true,
-            altKenar: true,
-            child: SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 4,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Uzaktan bağlı: ${snapshot.data!.map((c) => c.ad).join(', ')}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+    builder: (context, snapshot) {
+      final bagli = snapshot.data ?? const <Cihaz>[];
+      final altta = PencereKontrol.etkin;
+      final serit = bagli.isEmpty
+          ? null
+          : CamKatman.yuzen(
+              kenarCubugu: true,
+              ustKenar: altta,
+              altKenar: !altta,
+              child: SafeArea(
+                top: !altta,
+                bottom: altta,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 4,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Uzaktan bağlı: ${bagli.map((c) => c.ad).join(', ')}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                    _KesDugmesi(servis: servis),
-                  ],
+                      _KesDugmesi(servis: servis),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ),
-        Expanded(child: child),
-      ],
-    ),
+            );
+      return Column(
+        children: [
+          if (!altta && serit != null) serit,
+          Expanded(child: child),
+          if (altta && serit != null) serit,
+        ],
+      );
+    },
   );
 }
 

@@ -15,6 +15,7 @@ import '../klavye.dart';
 import '../motor.dart';
 import '../gorsel_paylas.dart';
 import '../oyun_kolu.dart';
+import '../pencere.dart';
 import '../tema.dart';
 import '../terminal_girdi.dart';
 import 'terminal_modu.dart';
@@ -379,6 +380,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     final gecici = File(
       '${Directory.systemTemp.path}/afudesk_pano_${DateTime.now().millisecondsSinceEpoch}.png',
     );
+    var aktarimBasladi = false;
     try {
       await gecici.writeAsBytes(gorsel);
       if (!mounted ||
@@ -389,19 +391,23 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
           _aktarim != null) {
         return;
       }
+      _geciciGorseliSil();
+      _geciciGorsel = gecici;
       _gorselAktarimi = true;
       setState(() => _aktarim = _Aktarim(gecici.uri.pathSegments.last));
       await widget.motor.dosyaGonder(gecici.path);
+      aktarimBasladi = true;
     } catch (_) {
+      _geciciGorseliSil(gecici);
       if (mounted) {
         setState(() => _aktarim = null);
         _gorselAktarimi = false;
         _terminalBilgi('Görsel gönderilemedi. Yeniden dene.');
       }
     } finally {
-      try {
-        if (await gecici.exists()) await gecici.delete();
-      } catch (_) {}
+      if (!aktarimBasladi) {
+        _geciciGorseliSil(gecici);
+      }
     }
   }
 
@@ -419,6 +425,22 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
   GorselPaylas get _paylas => widget.gorselPaylas ?? GorselPaylas.ortak;
   bool _gorselAktarimi = false;
   _Aktarim? _aktarim;
+  File? _geciciGorsel;
+
+  void _geciciGorseliSil([File? dosya]) {
+    final hedef = dosya ?? _geciciGorsel;
+    if (hedef == null) return;
+    if (identical(hedef, _geciciGorsel)) _geciciGorsel = null;
+    try {
+      if (hedef.existsSync()) hedef.deleteSync();
+    } catch (_) {}
+  }
+
+  void _aktarimiSifirla() {
+    _aktarim = null;
+    _gorselAktarimi = false;
+    _geciciGorseliSil();
+  }
   bool _p2 = false;
   int _rtt = -1, _fps = 0, _gecikme = 0;
   // Veri relay üzerinden mi geçiyor (doğrudan yol kurulamadı)?
@@ -528,6 +550,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
   }
 
   void _baglantiyiBaslat() {
+    _aktarimiSifirla();
     _abonelik?.cancel();
     final akis = widget.baglantiAc != null
         ? widget.baglantiAc!()
@@ -571,8 +594,14 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
   }
 
   void _kolDurumuDegisti(OyunKoluDurumu durum) {
-    if (!_oyunKoluIzni) return;
+    if (!_oyunKoluIzni || !mounted) return;
     _bekleyenKol = durum;
+    if (durum == const OyunKoluDurumu()) {
+      _kolGonderimBekle?.cancel();
+      _kolGonderimBekle = null;
+      _kolGonder();
+      return;
+    }
     final kalan =
         const Duration(milliseconds: 4) -
         DateTime.now().difference(_kolSonGonderim);
@@ -594,6 +623,21 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     widget.motor.izleyiciKol(durum);
   }
 
+  void _koluSifirla() {
+    _kolGonderimBekle?.cancel();
+    _kolGonderimBekle = null;
+    const notr = OyunKoluDurumu();
+    final aktif =
+        (_sonKol != null && _sonKol != notr) ||
+        (_bekleyenKol != null && _bekleyenKol != notr);
+    _bekleyenKol = null;
+    if (_oyunKoluIzni && aktif) {
+      _sonKol = notr;
+      _kolSonGonderim = DateTime.now();
+      widget.motor.izleyiciKol(notr);
+    }
+  }
+
   bool _kaliciHataMi(String m) {
     final k = m.toLowerCase();
     return k.contains('kaldırdı') ||
@@ -612,6 +656,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
       _tuslariBirak();
       _terminalKapat(gonder: false);
       setState(() {
+        _aktarimiSifirla();
         _kontrol = false;
         _yeniden = 'Yeniden bağlanılıyor…';
       });
@@ -621,6 +666,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     _terminalKapat();
     _kontrol = false;
     setState(() {
+      _aktarimiSifirla();
       _asama = _Asama.bitti;
       _mesaj = m;
     });
@@ -843,6 +889,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
       );
       return;
     }
+    _geciciGorseliSil();
     setState(() => _aktarim = null);
     final basarili = o.metin.isEmpty;
     final gorseldi = _gorselAktarimi;
@@ -928,6 +975,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     _donusSaat?.cancel();
     _sonRgba = null;
     _paylas.removeListener(_bekleyenGorseliGonder);
+    _geciciGorseliSil();
     _terminalSaat?.cancel();
     _tuslariBirak();
     if (_terminal || _terminalBekliyor) {
@@ -1474,6 +1522,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     }
     _basiliFare.clear();
     _sonDugme = 0;
+    _koluSifirla();
   }
 
   void _yaziOdakDegisti() {
@@ -1654,8 +1703,12 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
       }
       return _klavyeOdak(sayfa);
     }
-    // Dar ekranda (telefon dikey) çip ve düğme yalnız simge: başlık sığsın.
-    final dar = MediaQuery.sizeOf(context).width < 520;
+    // Dar ekranda (telefon dikey veya dar Windows penceresi) çip ve düğme yalnız simge;
+    // çok dar Windows pencerelerinde ikincil eylemler taşma menüsüne toplanır ki pencere düğmeleri kesilmesin.
+    final genislik = MediaQuery.sizeOf(context).width;
+    final pencere = PencereKontrol.etkin;
+    final dar = genislik < (pencere ? 1040 : 520);
+    final cokDar = pencere && genislik < 640;
     final izinMetni = _kontrol ? 'Kontrol açık' : 'Yalnız izleme';
     final izinSimge = Icon(_kontrol ? Icons.mouse : Icons.visibility, size: 16);
     return Scaffold(
@@ -1688,14 +1741,68 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
           ],
         ),
         actions: [
-          if (_asama == _Asama.bagli && (widget.motor.dokunmatik || !dar))
+          if (_asama == _Asama.bagli && cokDar)
+            PopupMenuButton<String>(
+              key: const Key('oturum_daha_fazla'),
+              tooltip: 'Diğer işlemler',
+              icon: const Icon(Icons.more_vert),
+              onSelected: (secim) {
+                switch (secim) {
+                  case 'terminal':
+                    _terminalIste();
+                  case 'yenile':
+                    _goruntuyuYenile();
+                  case 'dosya':
+                    _dosyaGonder();
+                  case 'gorsel':
+                    _gorselSec();
+                  case 'baglan':
+                    widget.motor.izleyiciYenidenBaglan();
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'terminal',
+                  enabled:
+                      _kontrol &&
+                      _yeniden == null &&
+                      !_terminalBekliyor &&
+                      !_terminalListeBekliyor,
+                  child: const Text('Terminal / Pencere'),
+                ),
+                if (_yeniden == null && !(widget.motor.dokunmatik && _kontrol))
+                  const PopupMenuItem(
+                    value: 'yenile',
+                    child: Text('Görüntüyü yenile'),
+                  ),
+                if (_yeniden != null)
+                  const PopupMenuItem(
+                    value: 'baglan',
+                    child: Text('Yeniden bağlan'),
+                  ),
+                if (!widget.motor.dokunmatik)
+                  PopupMenuItem(
+                    value: 'dosya',
+                    enabled: _dosyaIzni && _aktarim == null,
+                    child: const Text('Dosya gönder'),
+                  ),
+                PopupMenuItem(
+                  value: 'gorsel',
+                  enabled: _gonderebilir,
+                  child: const Text('Görsel gönder'),
+                ),
+              ],
+            ),
+          if (_asama == _Asama.bagli &&
+              !cokDar &&
+              (widget.motor.dokunmatik || !dar))
             IconButton(
               key: const Key('oturum_gorsel_gonder'),
               tooltip: 'Görsel gönder',
               onPressed: _gonderebilir ? _gorselSec : null,
               icon: const Icon(Icons.add_photo_alternate_outlined),
             ),
-          if (_asama == _Asama.bagli)
+          if (_asama == _Asama.bagli && !cokDar)
             IconButton(
               key: const Key('oturum_terminal'),
               tooltip: _terminalBekliyor || _terminalListeBekliyor
@@ -1711,6 +1818,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
               icon: const Icon(Icons.terminal),
             ),
           if (_asama == _Asama.bagli &&
+              !cokDar &&
               _yeniden == null &&
               !(widget.motor.dokunmatik && _kontrol))
             IconButton(
@@ -1719,7 +1827,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
               onPressed: _goruntuyuYenile,
               icon: const Icon(Icons.sync_rounded),
             ),
-          if (_asama == _Asama.bagli && _yeniden != null) ...[
+          if (_asama == _Asama.bagli && !cokDar && _yeniden != null) ...[
             Padding(
               padding: const EdgeInsets.only(right: 2),
               child: Center(
@@ -1740,7 +1848,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
               onPressed: widget.motor.izleyiciYenidenBaglan,
               icon: const Icon(Icons.refresh_rounded, size: 18),
             ),
-          ] else if (_asama == _Asama.bagli && _rtt >= 0)
+          ] else if (_asama == _Asama.bagli && !cokDar && _rtt >= 0)
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: Tooltip(
@@ -1764,7 +1872,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                 ),
               ),
             ),
-          if (_asama == _Asama.bagli && !widget.motor.dokunmatik)
+          if (_asama == _Asama.bagli && !cokDar && !widget.motor.dokunmatik)
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: Tooltip(

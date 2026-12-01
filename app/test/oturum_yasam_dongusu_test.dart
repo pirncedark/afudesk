@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:afudesk/motor.dart';
+import 'package:afudesk/oyun_kolu.dart';
 import 'package:afudesk/sayfalar/oturum.dart';
 import 'package:afudesk/sayfalar/terminal_modu.dart';
 import 'package:flutter/material.dart';
@@ -332,5 +333,76 @@ void main() {
     );
     expect(t.takeException(), isNull);
     expect(find.byType(ErrorWidget), findsNothing);
+  });
+
+  testWidgets('kopup yeniden baglaninca dosya aktarimi takili kalmaz', (
+    t,
+  ) async {
+    final m = SahteMotor()..secilecekDosya = '/tmp/a.bin';
+    var baglanti = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        home: OturumSayfasi(
+          motor: m,
+          baglantiAc: () {
+            baglanti++;
+            return m.izleyici.stream;
+          },
+        ),
+      ),
+    );
+    m.izleyici.add(IzleyiciOlay('kabul', kontrol: true, dosya: true));
+    await t.pump();
+    await t.tap(find.byKey(const Key('oturum_dosya_gonder')));
+    await t.pump();
+    expect(find.byKey(const Key('oturum_dosya_ilerleme')), findsOneWidget);
+
+    m.izleyici.add(IzleyiciOlay('koptu', metin: 'Bağlantı koptu.'));
+    await t.pump();
+    await t.tap(find.byKey(const Key('oturum_tekrar_baglan')));
+    await t.pump();
+    expect(baglanti, 2);
+    m.izleyici.add(IzleyiciOlay('kabul', kontrol: true, dosya: true));
+    await t.pump();
+    expect(find.byKey(const Key('oturum_dosya_ilerleme')), findsNothing);
+    expect(
+      t.widget<OutlinedButton>(find.byKey(const Key('oturum_dosya_gonder'))).onPressed,
+      isNotNull,
+    );
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('oyun kolu katmani kapaninca veya arka plana gidince notr gonderir', (
+    t,
+  ) async {
+    final m = SahteMotor()..dokunmatik = true;
+    await t.pumpWidget(MaterialApp(home: OturumSayfasi(motor: m)));
+    m.izleyici.add(IzleyiciOlay('kabul', kontrol: true, oyunKolu: true));
+    await t.pump();
+    await t.tap(find.byKey(const Key('oturum_oyun_kolu')));
+    await t.pump();
+
+    final aDugme = find.byKey(const ValueKey('kol_a'));
+    final tut = await t.startGesture(t.getCenter(aDugme));
+    await t.pump();
+    expect(m.oyunKoluDurumlari.last.dugmeler, isNonZero);
+
+    await t.tap(find.byKey(const Key('oturum_oyun_kolu')));
+    await t.pump();
+    expect(m.oyunKoluDurumlari.last, const OyunKoluDurumu());
+
+    await tut.cancel();
+    await t.tap(find.byKey(const Key('oturum_oyun_kolu')));
+    await t.pump();
+    final tut2 = await t.startGesture(t.getCenter(find.byKey(const ValueKey('kol_a'))));
+    await t.pump();
+    expect(m.oyunKoluDurumlari.last.dugmeler, isNonZero);
+
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await t.pump();
+    expect(m.oyunKoluDurumlari.last, const OyunKoluDurumu());
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tut2.cancel();
+    await t.pumpWidget(const SizedBox.shrink());
   });
 }

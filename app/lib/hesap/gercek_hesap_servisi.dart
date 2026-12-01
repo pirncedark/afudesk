@@ -110,7 +110,8 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   Timer? _heartbeat;
   Hesap? _hesap;
   Cihaz? _gelen, _giden;
-  bool _mesgul = false, _yeniliyor = false;
+  bool _mesgul = false, _yeniliyor = false, _geriYukleniyor = false;
+  int _etkinIslem = 0;
 
   @override
   Hesap? get hesap => _hesap;
@@ -226,11 +227,15 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       return;
     }
     _mesgul = true;
+    _geriYukleniyor = true;
+    final islem = ++_etkinIslem;
     final nesil = _oturumNesli;
     var etkinlesti = false, beklemede = false;
     try {
       final kayit = await kasa!.oku();
-      if (kayit == null || _kapali) return;
+      if (kayit == null || _kapali || nesil != _oturumNesli) return;
+      durum = 'Bağlanıyor…';
+      _yayinla();
       Map identity;
       try {
         identity = await _cagir('geriYukle', kayit) as Map;
@@ -240,6 +245,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
           beklemede = true;
           final nonce = start['nonce'] as String;
           final data = jsonEncode(await platformGirisi(nonce, sessiz: true));
+          if (nesil != _oturumNesli || _kapali) return;
           identity = await _cagir('tamamla', data) as Map;
         } else {
           rethrow;
@@ -271,7 +277,10 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       }
       _yayinla();
     } finally {
-      _mesgul = false;
+      if (_etkinIslem == islem) {
+        _geriYukleniyor = false;
+        _mesgul = false;
+      }
     }
   }
 
@@ -300,13 +309,28 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
 
   @override
   Future<void> girisYap() async {
-    if (_mesgul || _hesap != null) return;
+    if (_hesap != null || (_mesgul && !_geriYukleniyor)) return;
+    final kesilenGeriYukleme = _geriYukleniyor;
+    if (kesilenGeriYukleme) {
+      _oturumNesli++;
+      _geriYukleniyor = false;
+    }
     _duraklatildi = false;
     _geriYukleme?.cancel();
     _mesgul = true;
+    final islem = ++_etkinIslem;
     final nesil = _oturumNesli;
+    if (durum != null) {
+      durum = null;
+      _yayinla();
+    }
     var asama = 'baslat';
     try {
+      if (kesilenGeriYukleme) {
+        try {
+          await _cagir('iptal');
+        } catch (_) {}
+      }
       final start = await _cagir('baslat') as Map;
       String data = '';
       if (start['nonce'] is String) {
@@ -333,7 +357,9 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       if (hata is HesapHatasi && hata is! GoogleHatasi) rethrow;
       throw tani;
     } finally {
-      _mesgul = false;
+      if (_etkinIslem == islem) {
+        _mesgul = false;
+      }
     }
   }
 

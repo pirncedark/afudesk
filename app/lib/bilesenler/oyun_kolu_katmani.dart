@@ -38,6 +38,16 @@ class _OyunKoluKatmaniState extends State<OyunKoluKatmani> {
     _bildir();
   }
 
+  @override
+  void dispose() {
+    if (_basili.isNotEmpty || _lx != 0 || _ly != 0 || _rx != 0 || _ry != 0) {
+      _basili.clear();
+      _lx = _ly = _rx = _ry = 0;
+      widget.onChanged(const OyunKoluDurumu());
+    }
+    super.dispose();
+  }
+
   Widget _tusDugmesi(
     String name,
     String label, {

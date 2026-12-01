@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:afudesk/sayfalar/terminal_modu.dart';
 import 'package:afudesk/motor.dart';
@@ -732,7 +733,12 @@ void main() {
       await t.pump();
     }
     expect(m.gonderilenDosyalar, hasLength(1));
-    expect(m.gonderilenDosyalar.single, endsWith('.png'));
+    final yol = m.gonderilenDosyalar.single;
+    expect(yol, endsWith('.png'));
+    expect(File(yol).existsSync(), isTrue);
+    m.izleyici.add(IzleyiciOlay('dosya', ad: 'pano.png', bitti: true));
+    await t.pump();
+    expect(File(yol).existsSync(), isFalse);
     await t.pumpWidget(const SizedBox.shrink());
   });
 }

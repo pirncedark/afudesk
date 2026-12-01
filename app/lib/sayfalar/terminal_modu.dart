@@ -96,13 +96,11 @@ class TerminalModu extends StatelessWidget {
           child: Column(
             children: [
               if (PencereKontrol.etkin)
-                const PencereSurukle(
-                  child: Row(
-                    children: [
-                      Spacer(),
-                      PencereDugmeleri(yukseklik: 32),
-                    ],
-                  ),
+                const Row(
+                  children: [
+                    Expanded(child: PencereSurukle(child: SizedBox(height: 32))),
+                    PencereDugmeleri(yukseklik: 32),
+                  ],
                 ),
               if (MediaQuery.sizeOf(context).height >
                   MediaQuery.sizeOf(context).width)

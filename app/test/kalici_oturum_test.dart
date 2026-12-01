@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:afudesk/hesap/gercek_hesap_servisi.dart';
+import 'package:afudesk/hesap/hesap_servisi.dart';
 import 'package:afudesk/hesap/oturum_kasasi.dart';
 import 'package:afudesk/motor.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -168,6 +169,51 @@ void main() {
     expect(sessizler, 1);
     expect(ops, containsAllInOrder(['yenile', 'androidYenile', 'tamamla']));
     expect(servis.hesap, isNotNull);
+    servis.dispose();
+  });
+
+  test('HesapHatasi toString kullanici mesajini dondurur', () {
+    const hata = HesapHatasi(GercekHesapServisi.sessizYenilemeHatasi);
+    expect(hataMetni(hata), GercekHesapServisi.sessizYenilemeHatasi);
+  });
+
+  testWidgets('sessiz geriYukle surerken girisYap beklemeyi kesip girisi baslatir', (
+    tester,
+  ) async {
+    final kasa = _Kasa();
+    final sessizBekleme = Completer<Map<String, dynamic>>();
+    final ops = <String>[];
+    final servis = GercekHesapServisi(
+      kasa: kasa,
+      islem: (op, _) async {
+        ops.add(op);
+        if (op == 'geriYukle') throw StateError('android_sessiz');
+        if (op == 'baslat') return '{"nonce":"n-${ops.length}"}';
+        if (op == 'tamamla') return '{"ad":"Google hesabın","eposta":"a@b.c","oturum":"yeni"}';
+        return '{}';
+      },
+      googleBaglan: (_) => const Stream<IzleyiciOlay>.empty(),
+      kes: () async {},
+      hostOlaylari: const Stream<HostOlay>.empty(),
+      platformGirisi: (nonce, {bool sessiz = false}) async {
+        if (sessiz) return sessizBekleme.future;
+        return {'idToken': 'tok', 'accessToken': 'acc'};
+      },
+      tarayiciAc: (_) async => false,
+    );
+    final arka = servis.geriYukle();
+    await tester.pump();
+    expect(servis.durum, 'Bağlanıyor…');
+
+    await servis.girisYap();
+    expect(servis.hesap?.eposta, 'a@b.c');
+    expect(servis.durum, isNull);
+    expect(ops, containsAllInOrder(['geriYukle', 'baslat', 'iptal', 'baslat', 'tamamla']));
+
+    final tamamlaSayisi = ops.where((o) => o == 'tamamla').length;
+    sessizBekleme.complete({'idToken': 'eski', 'accessToken': 'eski'});
+    await arka;
+    expect(ops.where((o) => o == 'tamamla').length, tamamlaSayisi);
     servis.dispose();
   });
 }

@@ -18,6 +18,9 @@ class Cihaz {
 class HesapHatasi implements Exception {
   final String mesaj;
   const HesapHatasi(this.mesaj);
+
+  @override
+  String toString() => mesaj;
 }
 
 abstract class HesapServisi extends ChangeNotifier {
