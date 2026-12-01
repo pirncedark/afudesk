@@ -315,41 +315,45 @@ class _HesapSayfasiDurum extends State<HesapSayfasi> {
                             ),
                           ),
                           title: Text(cihaz.ad),
-                          subtitle: Text(
-                            cihaz.cevrimici ? 'Çevrimiçi' : 'Çevrimdışı',
-                          ),
-                          enabled: cihaz.cevrimici && !_mesgul,
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              TextButton(
-                                onPressed: cihaz.cevrimici && !_mesgul
-                                    ? () => Navigator.push(
-                                        context,
-                                        MaterialPageRoute<void>(
-                                          builder: (_) => OyunModuSayfasi(
-                                            hedef: cihaz.id,
-                                            ad: cihaz.ad,
-                                            cevrimici: cihaz.cevrimici,
-                                          ),
-                                        ),
-                                      )
-                                    : null,
-                                child: const Text('Oyun Modu'),
-                              ),
-                              TextButton(
-                                onPressed: cihaz.cevrimici && !_mesgul
-                                    ? () => _yap(
-                                        () => _baglan(
-                                          cihaz,
-                                          terminalleBasla: true,
-                                        ),
-                                      )
-                                    : null,
-                                child: const Text('Terminal'),
+                              Text(cihaz.cevrimici ? 'Çevrimiçi' : 'Çevrimdışı'),
+                              // Wrap keeps both actions usable on narrow screens
+                              // and with enlarged fonts.
+                              Wrap(
+                                children: [
+                                  TextButton(
+                                    onPressed: cihaz.cevrimici && !_mesgul
+                                        ? () => Navigator.push(
+                                            context,
+                                            MaterialPageRoute<void>(
+                                              builder: (_) => OyunModuSayfasi(
+                                                hedef: cihaz.id,
+                                                ad: cihaz.ad,
+                                                cevrimici: cihaz.cevrimici,
+                                              ),
+                                            ),
+                                          )
+                                        : null,
+                                    child: const Text('Oyun Modu'),
+                                  ),
+                                  TextButton(
+                                    onPressed: cihaz.cevrimici && !_mesgul
+                                        ? () => _yap(
+                                            () => _baglan(
+                                              cihaz,
+                                              terminalleBasla: true,
+                                            ),
+                                          )
+                                        : null,
+                                    child: const Text('Terminal'),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
+                          enabled: cihaz.cevrimici && !_mesgul,
                           onTap: cihaz.cevrimici && !_mesgul
                               ? () => _yap(() => _baglan(cihaz))
                               : null,

@@ -113,4 +113,61 @@ void main() {
     expect(kasa.veri, 'kayitli');
     servis.dispose();
   });
+
+  testWidgets('Android sessiz giriş hatasında bekleyen işlem iptal edilir', (
+    tester,
+  ) async {
+    final kasa = _Kasa();
+    final ops = <String>[];
+    final servis = GercekHesapServisi(
+      kasa: kasa,
+      islem: (op, _) async {
+        ops.add(op);
+        if (op == 'geriYukle') throw StateError('android_sessiz');
+        if (op == 'baslat') return '{"nonce":"n"}';
+        return '{}';
+      },
+      googleBaglan: (_) => const Stream<IzleyiciOlay>.empty(),
+      kes: () async {},
+      hostOlaylari: const Stream<HostOlay>.empty(),
+      platformGirisi: (nonce, {bool sessiz = false}) async =>
+          throw StateError('(G5)'),
+      tarayiciAc: (_) async => false,
+    );
+    await servis.geriYukle();
+    expect(ops, containsAllInOrder(['geriYukle', 'baslat', 'iptal']));
+    servis.dispose();
+  });
+
+  testWidgets('Android heartbeat sessiz yenilemeyi androidYenile ile yapar', (
+    tester,
+  ) async {
+    final kasa = _Kasa();
+    final ops = <String>[];
+    var sessizler = 0;
+    final servis = GercekHesapServisi(
+      kasa: kasa,
+      islem: (op, _) async {
+        ops.add(op);
+        if (op == 'yenile') throw StateError('android_sessiz');
+        if (op == 'androidYenile') return '{"nonce":"n"}';
+        return '{"ad":"Google hesabın","oturum":"yeni"}';
+      },
+      googleBaglan: (_) => const Stream<IzleyiciOlay>.empty(),
+      kes: () async {},
+      hostOlaylari: const Stream<HostOlay>.empty(),
+      platformGirisi: (nonce, {bool sessiz = false}) async {
+        if (sessiz) sessizler++;
+        return {'idToken': 'x', 'accessToken': 'y', 'yenilenmis': true};
+      },
+      tarayiciAc: (_) async => false,
+    );
+    await servis.geriYukle();
+    await tester.pump(const Duration(seconds: 60));
+    await tester.idle();
+    expect(sessizler, 1);
+    expect(ops, containsAllInOrder(['yenile', 'androidYenile', 'tamamla']));
+    expect(servis.hesap, isNotNull);
+    servis.dispose();
+  });
 }

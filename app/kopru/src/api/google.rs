@@ -231,7 +231,9 @@ async fn taze_hesap() -> Result<Arc<Erisim>> {
     let g = hesap()?;
     if yenileme_gerekli(g.hesap.gecerlilik_sonu(), afudesk_core::kod::simdi()) {
         let kalici = KALICI.lock().unwrap().clone();
-        if let Some(k) = kalici {
+        // Android renews silently from Kotlin ("yenile"/"androidYenile"); there
+        // is no desktop secret to refresh with here.
+        if let Some(k) = kalici.filter(|k| k.refresh_token != "android") {
             kalici_yenile(k).await?;
         }
     }
@@ -354,11 +356,10 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
             // Same trusted BuildConfig value used by Credential Manager. This
             // also works when Gradle is invoked with -P instead of an env var.
             let web = web_istemci(&ayarlar, option_env!("AFUDESK_GOOGLE_WEB_CLIENT_ID"));
-            let android = if cfg!(target_os = "android") {
-                android_istemci(&ayarlar, option_env!("AFUDESK_GOOGLE_ANDROID_CLIENT_ID"))
-            } else {
-                None
-            };
+            // The desktop host must also accept ID tokens minted for this same
+            // project's Android client; no other audience is added.
+            let android =
+                android_istemci(&ayarlar, option_env!("AFUDESK_GOOGLE_ANDROID_CLIENT_ID"));
             let kabul_edilen = istemciler(desktop, web, android);
             let secret = if cfg!(target_os = "android") {
                 None
@@ -382,6 +383,21 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
                 ));
                 Ok(json!({"url":url}))
             }
+        }
+        "androidYenile" => {
+            ensure!(BEKLEYEN.lock().unwrap().is_none(), "sign-in pending");
+            ensure!(HESAP.lock().unwrap().is_some(), "signed out");
+            let k = KALICI
+                .lock()
+                .unwrap()
+                .clone()
+                .filter(|k| k.refresh_token == "android")
+                .ok_or_else(|| anyhow!(afudesk_core::google_oauth::YenilemeHatasi::Iptal))?;
+            let kayit = cihaz()?;
+            let g = Giris::yeni(&k.client_id, 1, &kayit.host, &kayit.izleyici).context("G2")?;
+            let nonce = g.nonce().to_owned();
+            *BEKLEYEN.lock().unwrap() = Some((Bekleyen::Android(g), k.istemciler));
+            Ok(json!({"nonce":nonce}))
         }
         "iptal" => {
             BEKLEYEN.lock().unwrap().take();
@@ -424,7 +440,9 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
                             .unwrap()
                             .clone()
                             .filter(|k| k.refresh_token == "android")
-                            .ok_or_else(|| anyhow!("G6"))?;
+                            .ok_or_else(|| {
+                                anyhow!(afudesk_core::google_oauth::YenilemeHatasi::Iptal)
+                            })?;
                         yenilenme_kimligi = Some((kayitli.sub.clone(), kayitli.nonce.clone()));
                         kalici = Some(KaliciOturum {
                             client_id: kabul_edilen
@@ -494,6 +512,9 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
             if yenileme_gerekli(g.hesap.gecerlilik_sonu(), afudesk_core::kod::simdi()) {
                 let kalici = KALICI.lock().unwrap().clone();
                 if let Some(k) = kalici {
+                    if k.refresh_token == "android" {
+                        return Err(anyhow!("android_sessiz"));
+                    }
                     return kalici_yenile(k).await;
                 }
             }

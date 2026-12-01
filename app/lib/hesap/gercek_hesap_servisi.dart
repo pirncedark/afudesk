@@ -52,6 +52,10 @@ class GercekHesapServisi extends HesapServisi {
               'desktopClientId': const String.fromEnvironment(
                 'AFUDESK_GOOGLE_DESKTOP_CLIENT_ID',
               ),
+              // Android PKCE tokens carry this audience; the host must accept it.
+              'androidClientId': const String.fromEnvironment(
+                'AFUDESK_GOOGLE_ANDROID_CLIENT_ID',
+              ),
             })
           : islem == 'baslat' && Platform.isAndroid
           ? jsonEncode(
@@ -178,7 +182,7 @@ class GercekHesapServisi extends HesapServisi {
     }
     _mesgul = true;
     final nesil = _oturumNesli;
-    var etkinlesti = false;
+    var etkinlesti = false, beklemede = false;
     try {
       final kayit = await kasa!.oku();
       if (kayit == null || _kapali) return;
@@ -188,6 +192,7 @@ class GercekHesapServisi extends HesapServisi {
       } catch (err) {
         if ('$err'.contains('android_sessiz')) {
           final start = await _cagir('baslat') as Map;
+          beklemede = true;
           final nonce = start['nonce'] as String;
           final data = jsonEncode(await platformGirisi(nonce, sessiz: true));
           identity = await _cagir('tamamla', data) as Map;
@@ -200,6 +205,12 @@ class GercekHesapServisi extends HesapServisi {
       await _kimligiAl(identity);
     } catch (e) {
       if (_kapali || nesil != _oturumNesli) return;
+      // A failed silent sign-in must not leave the pending transaction locked.
+      if (beklemede && !etkinlesti) {
+        try {
+          await _cagir('iptal');
+        } catch (_) {}
+      }
       // Persistence can fail after native authorisation succeeded. Revoke that
       // invisible identity before retrying, but retain the encrypted grant.
       if (etkinlesti) {
@@ -296,7 +307,13 @@ class GercekHesapServisi extends HesapServisi {
     _yeniliyor = true;
     final nesil = _oturumNesli;
     try {
-      final identity = await _cagir('yenile');
+      Object? identity;
+      try {
+        identity = await _cagir('yenile');
+      } catch (err) {
+        if (!'$err'.contains('android_sessiz')) rethrow;
+        identity = await _androidYenile();
+      }
       if (_kapali || nesil != _oturumNesli) return;
       if (identity is Map && identity['ad'] is String) {
         await _kimligiAl(identity);
@@ -320,6 +337,22 @@ class GercekHesapServisi extends HesapServisi {
       if (!_kapali) _yayinla();
     } finally {
       _yeniliyor = false;
+    }
+  }
+
+  /// Android has no desktop secret: renew through the platform's silent grant.
+  Future<Map> _androidYenile() async {
+    final start = await _cagir('androidYenile') as Map;
+    try {
+      final data = jsonEncode(
+        await platformGirisi(start['nonce'] as String, sessiz: true),
+      );
+      return await _cagir('tamamla', data) as Map;
+    } catch (_) {
+      try {
+        await _cagir('iptal');
+      } catch (_) {}
+      rethrow;
     }
   }
 
