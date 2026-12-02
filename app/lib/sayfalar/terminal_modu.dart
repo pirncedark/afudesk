@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../pencere.dart';
 import '../tema.dart';
+import '../bilesenler/oturum_hareketi.dart';
 
 /// Aynı oturumun kırpılmış karelerini gösterir; yeni bağlantı oluşturmaz.
 class TerminalModu extends StatelessWidget {
@@ -157,7 +158,7 @@ class TerminalModu extends StatelessWidget {
                         k.width <= 0 ||
                         k.height <= 0) {
                       return const GloryZemin(
-                        child: Center(child: CircularProgressIndicator()),
+                        child: Center(child: AltinHalka()),
                       );
                     }
                     final alan = Size(

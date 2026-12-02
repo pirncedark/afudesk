@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:afudesk/bilesenler/oyun_kolu_katmani.dart';
+import 'package:afudesk/bilesenler/oturum_hareketi.dart';
 import 'package:afudesk/guncelleme.dart';
 import 'package:afudesk/hesap/hesap_servisi.dart';
 import 'package:afudesk/main.dart';
@@ -442,7 +443,33 @@ void main() {
       },
     );
 
-    testWidgets('oturum: Baglantiyi kes dugmesi cam zeminli kirmizi metin, dolgusuz', (
+    testWidgets('Onay kartı sistemin hareket tercihini canlı uygular', (t) async {
+      final m = SahteMotor();
+      await t.pumpWidget(MaterialApp(theme: afuTema(), home: OturumSayfasi(motor: m)));
+      await t.pump(const Duration(milliseconds: 300));
+      m.izleyici.add(IzleyiciOlay('bekliyor', ad: 'AFU'));
+      await t.pump();
+      final kart = find.byType(OturumKartGirisi);
+      final gecis = find.descendant(of: kart, matching: find.byType(Opacity)).first;
+      final halka = find.descendant(of: find.byType(AltinHalka), matching: find.byType(ScaleTransition));
+      final ilk = t.widget<Opacity>(gecis).opacity;
+      expect(ilk, lessThan(1));
+      final boyut = t.widget<ScaleTransition>(halka).scale.value;
+      await t.pump(const Duration(milliseconds: 240));
+      expect(t.widget<Opacity>(gecis).opacity, 1);
+      expect(t.widget<ScaleTransition>(halka).scale.value, greaterThan(boyut));
+
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await t.pump();
+      expect(halka, findsNothing);
+      expect(find.descendant(of: kart, matching: find.byType(TweenAnimationBuilder<double>)), findsNothing);
+      expect(find.byType(AltinHalka), findsOneWidget);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('oturum: Baglantiyi kes dugmesi cam zeminli ve altin vurgulu', (
       t,
     ) async {
       t.view.physicalSize = const Size(1200, 800);
@@ -461,10 +488,10 @@ void main() {
       expect(kes, findsOneWidget);
       expect(find.byType(FilledButton), findsNothing);
       final btn = t.widget<OutlinedButton>(kes);
-      expect(
-        btn.style!.foregroundColor!.resolve(<WidgetState>{}),
-        Renk.tehlike,
-      );
+      final cam = GloryCamTemasi.of(t.element(kes));
+      expect(btn.style!.backgroundColor!.resolve({}), cam.katman1);
+      expect(btn.style!.foregroundColor!.resolve({}), cam.vurguMetin);
+      expect(btn.style!.side!.resolve({})!.color, cam.parlakKenar);
       expect(t.getSize(kes).height, greaterThanOrEqualTo(48));
       await t.pumpWidget(const SizedBox.shrink());
     });

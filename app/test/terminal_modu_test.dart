@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:afudesk/sayfalar/terminal_modu.dart';
+import 'package:afudesk/bilesenler/oturum_hareketi.dart';
 import 'package:afudesk/motor.dart';
 import 'package:afudesk/sayfalar/oturum.dart';
 import 'package:flutter/material.dart';
@@ -396,7 +397,7 @@ void main() {
       expect(ac.dx, boyut.width.round());
       expect(ac.dy, lessThan(boyut.height.round()));
       final viewport = find.ancestor(
-        of: find.byType(CircularProgressIndicator).first,
+        of: find.byType(AltinHalka).first,
         matching: find.byType(LayoutBuilder),
       );
       expect(ac.dy, t.getSize(viewport.first).height.round());

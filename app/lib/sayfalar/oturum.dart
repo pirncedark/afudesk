@@ -17,6 +17,7 @@ import '../gorsel_paylas.dart';
 import '../oyun_kolu.dart';
 import '../pencere.dart';
 import '../tema.dart';
+import '../bilesenler/oturum_hareketi.dart';
 import '../terminal_girdi.dart';
 import 'terminal_modu.dart';
 
@@ -413,8 +414,9 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
 
   Future<Uint8List?> _panoGorselAl() async {
     try {
-      final sonuc = await const MethodChannel('afudesk/pano')
-          .invokeMethod<Uint8List>('gorselAl');
+      final sonuc = await const MethodChannel(
+        'afudesk/pano',
+      ).invokeMethod<Uint8List>('gorselAl');
       return sonuc;
     } catch (_) {
       return null;
@@ -441,6 +443,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     _gorselAktarimi = false;
     _geciciGorseliSil();
   }
+
   bool _p2 = false;
   int _rtt = -1, _fps = 0, _gecikme = 0;
   // Veri relay üzerinden mi geçiyor (doğrudan yol kurulamadı)?
@@ -1384,9 +1387,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                               children: [
                                 Positioned.fill(
                                   child: k == null
-                                      ? const Center(
-                                          child: CircularProgressIndicator(),
-                                        )
+                                      ? const Center(child: AltinHalka())
                                       : Transform(
                                           transform: _zoom.matris,
                                           transformHitTests: false,
@@ -1716,6 +1717,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     }
     // Dar ekranda (telefon dikey veya dar Windows penceresi) çip ve düğme yalnız simge;
     // çok dar Windows pencerelerinde ikincil eylemler taşma menüsüne toplanır ki pencere düğmeleri kesilmesin.
+    final cam = GloryCamTemasi.of(context);
     final genislik = MediaQuery.sizeOf(context).width;
     final pencere = PencereKontrol.etkin;
     final dar = genislik < (pencere ? 1100 : 520);
@@ -1965,11 +1967,10 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                       key: const Key('oturum_kes'),
                       tooltip: 'Bağlantıyı kes',
                       style: IconButton.styleFrom(
-                        backgroundColor: Renk.tehlike.withValues(alpha: 0.14),
-                        foregroundColor: Renk.tehlike,
-                        side: BorderSide(
-                          color: Renk.tehlike.withValues(alpha: 0.55),
-                        ),
+                        backgroundColor: cam.katman1,
+                        foregroundColor: cam.vurguMetin,
+                        overlayColor: cam.vurguMetin,
+                        side: BorderSide(color: cam.parlakKenar),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(14),
                         ),
@@ -1979,13 +1980,11 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                     )
                   : OutlinedButton.icon(
                       key: const Key('oturum_kes'),
-                      // Yıkıcı eylem: cam zemin + kırmızı metin/ikon (Apple HIG).
                       style: OutlinedButton.styleFrom(
-                        backgroundColor: Renk.tehlike.withValues(alpha: 0.14),
-                        foregroundColor: Renk.tehlike,
-                        side: BorderSide(
-                          color: Renk.tehlike.withValues(alpha: 0.55),
-                        ),
+                        backgroundColor: cam.katman1,
+                        foregroundColor: cam.vurguMetin,
+                        foregroundBuilder: oturumDugmeIcerigi,
+                        side: BorderSide(color: cam.parlakKenar),
                         minimumSize: const Size(48, 48),
                       ),
                       onPressed: () => Navigator.pop(context),
@@ -1995,7 +1994,11 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
             ),
         ],
       ),
-      body: _govde(),
+      body: _asama == _Asama.bagli
+          ? _govde()
+          : GloryZemin(
+              child: OturumKartGirisi(key: ValueKey(_asama), child: _govde()),
+            ),
       bottomNavigationBar: _asama == _Asama.bagli && _aktarim != null
           ? _dosyaCubugu(_aktarim!)
           : null,
@@ -2006,68 +2009,65 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     final cam = GloryCamTemasi.of(context);
     switch (_asama) {
       case _Asama.baglaniyor:
-        return const GloryZemin(
-          child: _Bilgi(
-            anahtar: Key('oturum_baglaniyor'),
-            yukleniyor: true,
-            metin: 'Bağlanılıyor…',
-          ),
+        return const _Bilgi(
+          anahtar: Key('oturum_baglaniyor'),
+          yukleniyor: true,
+          metin: 'Bağlanılıyor…',
         );
       case _Asama.onayBekleniyor:
-        return GloryZemin(
-          child: _Bilgi(
-            anahtar: const Key('oturum_onay'),
-            yukleniyor: true,
-            metin:
-                '$_karsiAd onayı bekleniyor…\nKarşı tarafın ekranında “Kabul et”e basması gerekiyor.',
-          ),
+        return _Bilgi(
+          anahtar: const Key('oturum_onay'),
+          yukleniyor: true,
+          metin:
+              '$_karsiAd onayı bekleniyor…\nKarşı tarafın ekranında “Kabul et”e basması gerekiyor.',
         );
       case _Asama.bitti:
         final tekrar = !_kaliciHataMi(_mesaj);
-        return GloryZemin(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 460),
-              child: CamKatman.arka(
-                margin: const EdgeInsets.all(24),
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.link_off, size: 40, color: cam.ikincilMetin),
-                    const SizedBox(height: 12),
-                    Text(
-                      _mesaj,
-                      key: const Key('oturum_mesaj'),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 18),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      alignment: WrapAlignment.center,
-                      children: [
-                        if (tekrar)
-                          FilledButton.icon(
-                            key: const Key('oturum_tekrar_baglan'),
-                            onPressed: _tekrarBaglan,
-                            icon: const Icon(Icons.refresh_rounded),
-                            label: const Text('Yeniden bağlan'),
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: CamKatman.arka(
+              margin: const EdgeInsets.all(24),
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.link_off, size: 40, color: cam.ikincilMetin),
+                  const SizedBox(height: 12),
+                  Text(
+                    _mesaj,
+                    key: const Key('oturum_mesaj'),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 18),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      if (tekrar)
+                        FilledButton.icon(
+                          key: const Key('oturum_tekrar_baglan'),
+                          style: const ButtonStyle(
+                            foregroundBuilder: oturumDugmeIcerigi,
                           ),
-                        if (tekrar)
-                          OutlinedButton(
-                            onPressed: () => Navigator.pop(context),
-                            child: const Text('Geri dön'),
-                          )
-                        else
-                          FilledButton(
-                            onPressed: () => Navigator.pop(context),
-                            child: const Text('Geri dön'),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
+                          onPressed: _tekrarBaglan,
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('Yeniden bağlan'),
+                        ),
+                      if (tekrar)
+                        OutlinedButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: const Text('Geri dön'),
+                        )
+                      else
+                        FilledButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: const Text('Geri dön'),
+                        ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ),
@@ -2114,7 +2114,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                     },
                     child: SizedBox.expand(
                       child: k == null
-                          ? const Center(child: CircularProgressIndicator())
+                          ? const Center(child: AltinHalka())
                           : RawImage(
                               key: const Key('oturum_kare'),
                               image: k,
@@ -2162,7 +2162,7 @@ class _Bilgi extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (yukleniyor) const CircularProgressIndicator(),
+              if (yukleniyor) const AltinHalka(),
               const SizedBox(height: 16),
               Text(
                 metin,
