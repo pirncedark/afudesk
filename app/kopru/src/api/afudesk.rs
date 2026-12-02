@@ -13,7 +13,7 @@ use std::{
     future::Future,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, LazyLock, Mutex, OnceLock,
     },
 };
@@ -43,6 +43,10 @@ static HOST_NESLI: AtomicU64 = AtomicU64::new(0);
 struct EtkinIzleyici {
     iz: Arc<izleyici::Izleyici>,
     nesil: u64,
+    /// Oyun kolu izni ve sıra numarası bu oturuma aittir; eski oturumun kabul olayı
+    /// yeni oturumun iznini ezemez.
+    kol_izni: bool,
+    kol_sirasi: u32,
 }
 static IZLEYICI: Mutex<Option<EtkinIzleyici>> = Mutex::new(None);
 /// Her `izleyici_*baglan` veya `izleyici_kapat` çağrısında artar; iptal edilen veya
@@ -78,13 +82,20 @@ fn izleyici_nesli_gecerli(nesil: u64) -> bool {
     IZLEYICI_NESLI.load(Ordering::SeqCst) == nesil
 }
 
-fn izleyici_mevcut_kapat() {
+/// Nesli artırmak ve önceki izleyiciyi almak aynı izleyici kilidi altında olur: arada
+/// kendi neslini alıp izleyicisini yerleştiren yeni bağlantı, eski bir kapatma veya
+/// hazırlık çağrısı tarafından alınıp kesilemez.
+fn izleyici_hazirla() -> u64 {
+    let (nesil, eski) = {
+        let mut kilit = izleyici_kilidi();
+        (izleyici_nesli_artir(), kilit.take())
+    };
     // Kilidi kapat()'tan önce bırak: kapat() içinde bir hata olsa bile
     // IZLEYICI zehirlenmesin ve sonraki bağlantılar açılabilsin.
-    let eski = izleyici_kilidi().take();
     if let Some(e) = eski {
         e.iz.kapat();
     }
+    nesil
 }
 
 fn izleyici_nesil_temizle(nesil: u64) {
@@ -97,12 +108,11 @@ fn izleyici_nesil_temizle(nesil: u64) {
     }
 }
 
-fn izleyici_hazirla() -> u64 {
-    let nesil = izleyici_nesli_artir();
-    izleyici_mevcut_kapat();
-    IZLEYICI_KOL_IZNI.store(false, Ordering::SeqCst);
-    IZLEYICI_KOL_SIRASI.store(0, Ordering::SeqCst);
-    nesil
+/// Kabul olayındaki oyun kolu iznini yalnız aynı nesildeki etkin izleyiciye yazar.
+fn izleyici_kol_izni_yaz(nesil: u64, izin: bool) {
+    if let Some(e) = izleyici_kilidi().as_mut().filter(|e| e.nesil == nesil) {
+        e.kol_izni = izin;
+    }
 }
 
 fn mevcut_izleyici() -> Option<Arc<izleyici::Izleyici>> {
@@ -111,8 +121,6 @@ fn mevcut_izleyici() -> Option<Arc<izleyici::Izleyici>> {
 /// Dart son kareyi çizdi mi? (en-yeni-kazanır geri basıncı)
 static KARE_SERBEST: AtomicBool = AtomicBool::new(true);
 static SON_KARE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static IZLEYICI_KOL_IZNI: AtomicBool = AtomicBool::new(false);
-static IZLEYICI_KOL_SIRASI: AtomicU32 = AtomicU32::new(0);
 /// Kalıcı cihaz kimliği + kayıtlı cihazlar klasörü (Dart uygulama destek klasörünü verir).
 static VERI: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// "Bağlantı ver" ekranı açık mı? Host henüz kurulmadan gelen `host_kod_ac` kaybolmasın diye
@@ -669,19 +677,16 @@ fn izleyici_dto(o: IzleyiciOlay) -> Option<IzleyiciOlayi> {
             izinler,
             genislik,
             yukseklik,
-        } => {
-            IZLEYICI_KOL_IZNI.store(izinler.oyun_kolu, Ordering::SeqCst);
-            IzleyiciOlayi {
-                tur: "kabul".into(),
-                kontrol: izinler.kontrol,
-                pano: izinler.pano,
-                dosya: izinler.dosya,
-                oyun_kolu: izinler.oyun_kolu,
-                genislik,
-                yukseklik,
-                ..Default::default()
-            }
-        }
+        } => IzleyiciOlayi {
+            tur: "kabul".into(),
+            kontrol: izinler.kontrol,
+            pano: izinler.pano,
+            dosya: izinler.dosya,
+            oyun_kolu: izinler.oyun_kolu,
+            genislik,
+            yukseklik,
+            ..Default::default()
+        },
         IzleyiciOlay::Kare {
             genislik,
             yukseklik,
@@ -827,7 +832,12 @@ fn izleyici_pompala(
                 return;
             }
         }
-        *kilit = Some(EtkinIzleyici { iz, nesil });
+        *kilit = Some(EtkinIzleyici {
+            iz,
+            nesil,
+            kol_izni: false,
+            kol_sirasi: 0,
+        });
         KARE_SERBEST.store(true, Ordering::SeqCst);
     }
     rt().spawn(async move {
@@ -838,6 +848,9 @@ fn izleyici_pompala(
             let koptu = matches!(o, IzleyiciOlay::Koptu { .. });
             if koptu {
                 izleyici_nesil_temizle(nesil);
+            }
+            if let IzleyiciOlay::Kabul { izinler, .. } = &o {
+                izleyici_kol_izni_yaz(nesil, izinler.oyun_kolu);
             }
             let Some(dto) = izleyici_dto(o) else {
                 continue;
@@ -1526,6 +1539,113 @@ mod terminal_testleri {
         h3.durdur();
         h4.durdur();
     }
+
+    #[test]
+    fn tur12_bulgu1_kapatma_ve_hazirlik_nesli_izleyici_kilidi_altinda_artirir() {
+        let _seri = IZLEYICI_TEST_KILIT.blocking_lock();
+        izleyici_kapat();
+        // Eski çağrı nesli artırıp izleyiciyi almadan önce duraklayamaz: kilit başkasındayken
+        // nesil değişmez, kilit alınınca artış ve alma birlikte olur.
+        for kapat_yolu in [true, false] {
+            let once = IZLEYICI_NESLI.load(Ordering::SeqCst);
+            let kilit = izleyici_kilidi();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let isci = std::thread::spawn(move || {
+                if kapat_yolu {
+                    izleyici_kapat();
+                } else {
+                    izleyici_hazirla();
+                }
+                let _ = tx.send(());
+            });
+            assert!(rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err());
+            assert_eq!(
+                IZLEYICI_NESLI.load(Ordering::SeqCst),
+                once,
+                "nesil izleyici kilidi alinmadan artmamali (kapat_yolu={kapat_yolu})"
+            );
+            drop(kilit);
+            rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            isci.join().unwrap();
+            assert_eq!(IZLEYICI_NESLI.load(Ordering::SeqCst), once + 1);
+        }
+        assert!(mevcut_izleyici().is_none());
+    }
+
+    #[test]
+    fn tur12_bulgu2_eski_kabul_yeni_oturumun_oyun_kolu_iznini_ezmez() {
+        let _seri = IZLEYICI_TEST_KILIT.blocking_lock();
+        let _host_seri = HOST_TEST_KILIT.lock().unwrap_or_else(|e| e.into_inner());
+        izleyici_kapat();
+        let (mut h1, kod1, parola1) = sahte_yerel_host_ac();
+        let (mut h2, kod2, parola2) = sahte_yerel_host_ac();
+        let kol_durumu =
+            || izleyici_kilidi().as_ref().map(|e| (e.nesil, e.kol_izni, e.kol_sirasi));
+        let kabul = |oyun_kolu| IzleyiciOlay::Kabul {
+            izinler: Izinler {
+                kontrol: false,
+                pano: false,
+                dosya: false,
+                oyun_kolu,
+            },
+            genislik: 64,
+            yukseklik: 48,
+        };
+        let durum_bekle = |beklenen| {
+            rt().block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    while kol_durumu() != beklenen {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+            })
+            .expect("kabul olayi oyun kolu iznini yazmali");
+        };
+        let kol = || izleyici_kol(0, 1, 0, 0, 0, 0, 0, 0);
+
+        // Eski oturum oyun kolu izniyle kabul edilir.
+        let nesil1 = izleyici_hazirla();
+        let mut iz1 = rt()
+            .block_on(izleyici::baglan(&kod1, &parola1, "EskiKol"))
+            .unwrap();
+        let (tx1, rx1) = tokio::sync::mpsc::channel(4);
+        iz1.olaylar = rx1;
+        izleyici_pompala(nesil1, Ok(iz1), Arc::new(|_| true));
+        tx1.blocking_send(kabul(true)).unwrap();
+        durum_bekle(Some((nesil1, true, 0)));
+        kol();
+        assert_eq!(kol_durumu(), Some((nesil1, true, 1)));
+
+        // Yeni oturum izinsiz ve sıfır sırayla başlar; izin gelmeden kol girdisi düşer.
+        let nesil2 = izleyici_hazirla();
+        let mut iz2 = rt()
+            .block_on(izleyici::baglan(&kod2, &parola2, "YeniKol"))
+            .unwrap();
+        let (tx2, rx2) = tokio::sync::mpsc::channel(4);
+        iz2.olaylar = rx2;
+        izleyici_pompala(nesil2, Ok(iz2), Arc::new(|_| true));
+        assert_eq!(kol_durumu(), Some((nesil2, false, 0)));
+        kol();
+        assert_eq!(kol_durumu(), Some((nesil2, false, 0)));
+        tx2.blocking_send(kabul(true)).unwrap();
+        durum_bekle(Some((nesil2, true, 0)));
+
+        // Nesil kontrolünü geçmiş eski pompa kendi izinsiz kabulünü işlese bile
+        // yazım yeni oturuma ulaşmaz; kol girdisi yeni izleyiciden gönderilir.
+        izleyici_kol_izni_yaz(nesil1, false);
+        assert_eq!(kol_durumu(), Some((nesil2, true, 0)));
+        kol();
+        assert_eq!(kol_durumu(), Some((nesil2, true, 1)));
+
+        drop(tx1);
+        drop(tx2);
+        izleyici_kapat();
+        h1.durdur();
+        h2.durdur();
+    }
 }
 
 /// Dart'tan gelen oyun kolu durumunu mevcut datagram yoluna verir; sıra numarasını Rust atar.
@@ -1539,13 +1659,15 @@ pub fn izleyici_kol(
     sol_tetik: u8,
     sag_tetik: u8,
 ) {
-    if !IZLEYICI_KOL_IZNI.load(Ordering::SeqCst) {
-        return;
-    }
-    let Some(iz) = mevcut_izleyici() else {
-        return;
+    let (iz, sira) = {
+        let mut kilit = izleyici_kilidi();
+        let Some(e) = kilit.as_mut().filter(|e| e.kol_izni) else {
+            return;
+        };
+        let sira = e.kol_sirasi;
+        e.kol_sirasi = sira.wrapping_add(1);
+        (Arc::clone(&e.iz), sira)
     };
-    let sira = IZLEYICI_KOL_SIRASI.fetch_add(1, Ordering::SeqCst);
     rt().spawn(async move {
         iz.gonder(Girdi::Kol(afudesk_core::protokol::KolDurumu {
             slot,
@@ -1573,8 +1695,7 @@ pub fn izleyici_dosya_gonder(yol: String) {
 }
 
 pub fn izleyici_kapat() {
-    izleyici_nesli_artir();
-    izleyici_mevcut_kapat();
+    izleyici_hazirla();
 }
 
 /// Zehirlenmiş kilit bir önceki hatanın izidir; içeriği yine de geçerlidir.

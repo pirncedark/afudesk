@@ -631,6 +631,11 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
                     let iptal_edildi = Arc::new(std::sync::atomic::AtomicBool::new(false));
                     {
                         let mut aktif = AKTIF_MASAUSTU.lock().unwrap_or_else(|e| e.into_inner());
+                        // Motor temizliği BEKLEYEN alındıktan sonra, bu kayıt yayımlanmadan
+                        // önce çalıştıysa iki kaydı da boş görmüştür: eski nesil kayıt açmadan
+                        // hemen kapanır (g düşer, dinleme soketi kapanır). Sonraki temizlik
+                        // ise kilit sırası gereği yayımlanan kaydı bulup iptal eder.
+                        motor_gecerli(nesil)?;
                         if let Some(mut onceki) = aktif.take() {
                             onceki
                                 .iptal_edildi
@@ -1469,5 +1474,35 @@ mod tests {
         let bayrak = std::sync::atomic::AtomicBool::new(true);
         let sonuc = iptalle_bekle(async { Ok::<_, anyhow::Error>(42) }, rx, &bayrak).await;
         assert!(sonuc.is_err());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tur12_bulgu3_kayit_yayimlanmadan_once_motor_temizligi_girisi_kapatir() {
+        let _seri = TEST_SERI.lock().await;
+        bekleyen_temizle();
+        let port = sahte_masaustu_bekleyen().await;
+        // Etkin kaydı tutup tamamla'yı BEKLEYEN alındıktan sonraki pencerede durdur.
+        let tamamla = {
+            let aktif = AKTIF_MASAUSTU.lock().unwrap_or_else(|e| e.into_inner());
+            let tamamla = tokio::spawn(async { islem_yap("tamamla", "").await });
+            let son = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while BEKLEYEN.lock().unwrap().is_some() {
+                assert!(std::time::Instant::now() < son, "tamamla bekleyeni almadi");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            // Bu pencerede çalışan motor temizliği nesli artırır ve iki kaydı da boş görür.
+            assert!(aktif.is_none());
+            MOTOR_NESLI.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tamamla
+        };
+        let sonuc = tokio::time::timeout(std::time::Duration::from_secs(2), tamamla)
+            .await
+            .expect("eski nesil tamamla dinlemeye gecmeden hemen donmeli")
+            .unwrap();
+        assert!(sonuc.is_err());
+        // Yeni giriş ("baslat") önceki işlemin kalan süresince reddedilmez.
+        assert!(!bekleyen_var_mi());
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
     }
 }
