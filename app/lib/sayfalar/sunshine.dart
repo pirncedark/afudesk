@@ -216,7 +216,8 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
                 padding: const EdgeInsets.all(20),
                 children: [
                   if (_mesgul || _baslatiyor) const LinearProgressIndicator(),
-                  if (bilgi != null && !bilgi.sunshineKurulu) ...[
+                  if (bilgi != null &&
+                      (!bilgi.sunshineKurulu || !bilgi.sunshineYerel)) ...[
                     FilledButton(
                       style: FilledButton.styleFrom(
                         minimumSize: const Size.fromHeight(48),
@@ -229,13 +230,11 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
                       ),
                     ),
                   ],
-                  if (bilgi != null && bilgi.sunshineKurulu) ...[
-                    Text(switch (bilgi.servisCalisiyor) {
-                      true => 'Servis çalışıyor',
-                      false => 'Servis durdu, Sunshine’ı başlat.',
-                      null => 'Servis durumu: —',
-                    }),
+                  if (bilgi != null &&
+                      bilgi.sunshineKurulu &&
+                      bilgi.sunshineYerel) ...[
                     if (bilgi.servisCalisiyor == false) ...[
+                      const Text('Oyun yayını durdu.'),
                       const SizedBox(height: 12),
                       Semantics(
                         button: true,
@@ -260,12 +259,8 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
                         ),
                       ),
                     ],
-                    if (!bilgi.sunshineYerel && bilgi.servisCalisiyor == true)
-                      const Text(
-                        'Eşleştirmeyi açmak için Gelişmiş bölümündeki Sunshine ayarlarını kontrol et.',
-                      ),
-                    if (bilgi.sunshineYerel &&
-                        bilgi.servisCalisiyor != false) ...[
+                    if (bilgi.servisCalisiyor != false) ...[
+                      if (bilgi.servisCalisiyor == true) const Text('Hazır'),
                       const SizedBox(height: 16),
                       const Text(
                         'Diğer cihazda Moonlight’ı açıp bu bilgisayarı seç, ardından ekrandaki PIN’i buraya gir.',
@@ -333,6 +328,15 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
                             ListTile(
                               title: const Text('Kurulu sürüm'),
                               subtitle: Text(bilgi.sunshineSurum!),
+                            ),
+                          if (bilgi.sunshineKurulu)
+                            ListTile(
+                              title: const Text('Servis durumu'),
+                              subtitle: Text(switch (bilgi.servisCalisiyor) {
+                                true => 'Çalışıyor',
+                                false => 'Durdu',
+                                null => '—',
+                              }),
                             ),
                           if (bilgi.yonetimPortu != null)
                             ListTile(

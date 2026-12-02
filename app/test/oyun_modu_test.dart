@@ -19,6 +19,7 @@ class _OyunKoprusu implements RustLibApi {
   Future<bool> crateApiOyunMoonlightKurulu() async => true;
 
   bool? servisCalisiyor;
+  bool sunshineYerel = false;
   int kurulum = 0;
   Completer<void>? indirme;
   @override
@@ -26,6 +27,7 @@ class _OyunKoprusu implements RustLibApi {
     kurulum++;
     await indirme?.future;
     servisCalisiyor = true;
+    sunshineYerel = true;
   }
 
   int baslatma = 0;
@@ -43,7 +45,7 @@ class _OyunKoprusu implements RustLibApi {
     kurulumSurumu: 'v-test',
     moonlightKurulu: true,
     sunshineKurulu: servisCalisiyor != null,
-    sunshineYerel: false,
+    sunshineYerel: sunshineYerel,
     servisCalisiyor: servisCalisiyor,
     kodlayicilar: const [],
   );
@@ -199,7 +201,10 @@ void main() {
   testWidgets(
     'Kurulum sürümü Gelişmiş bölümünde görünür ve ana düğme yayını hazırlar',
     (t) async {
-      addTearDown(() => kopru.servisCalisiyor = null);
+      addTearDown(() {
+        kopru.servisCalisiyor = null;
+        kopru.sunshineYerel = false;
+      });
       await t.pumpWidget(const MaterialApp(home: Scaffold(body: SunshineDugmesi())));
       await t.tap(find.byTooltip('Bu bilgisayarda oyun yayını'));
       await t.pumpAndSettle();
@@ -212,7 +217,10 @@ void main() {
       await t.tap(find.text('Oyun yayınını hazırla'));
       await t.pumpAndSettle();
       expect(kopru.kurulum, once + 1);
-      expect(find.text('Servis çalışıyor'), findsOneWidget);
+      expect(find.text('Hazır'), findsOneWidget);
+      expect(find.text('Eşleştir'), findsOneWidget);
+      expect(find.text('Servis çalışıyor'), findsNothing);
+      expect(find.textContaining('Gelişmiş bölümündeki'), findsNothing);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
@@ -222,7 +230,11 @@ void main() {
     (t) async {
       final bekleme = Completer<void>();
       kopru.indirme = bekleme;
-      addTearDown(() => kopru.indirme = null);
+      addTearDown(() {
+        kopru.indirme = null;
+        kopru.servisCalisiyor = null;
+        kopru.sunshineYerel = false;
+      });
       await t.pumpWidget(const MaterialApp(home: Scaffold(body: SunshineDugmesi())));
       await t.tap(find.byTooltip('Bu bilgisayarda oyun yayını'));
       await t.pumpAndSettle();
@@ -252,8 +264,12 @@ void main() {
   testWidgets(
     'Sunshine servisi durmuşken başlat düğmesi görünür ve servisi başlatır',
     (t) async {
-      addTearDown(() => kopru.servisCalisiyor = null);
+      addTearDown(() {
+        kopru.servisCalisiyor = null;
+        kopru.sunshineYerel = false;
+      });
       kopru.servisCalisiyor = false;
+      kopru.sunshineYerel = true;
       await t.pumpWidget(
         const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
       );
@@ -263,7 +279,7 @@ void main() {
       await t.tap(find.text('Sunshine’ı başlat'));
       await t.pumpAndSettle();
       expect(kopru.baslatma, 1);
-      expect(find.text('Servis çalışıyor'), findsOneWidget);
+      expect(find.text('Hazır'), findsOneWidget);
       expect(find.text('Sunshine’ı başlat'), findsNothing);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
@@ -274,9 +290,11 @@ void main() {
     (t) async {
       addTearDown(() {
         kopru.servisCalisiyor = null;
+        kopru.sunshineYerel = false;
         kopru.gecKalkis = 0;
       });
       kopru.servisCalisiyor = false;
+      kopru.sunshineYerel = true;
       kopru.gecKalkis = 3;
       final onceki = kopru.baslatma;
       await t.pumpWidget(
@@ -296,7 +314,7 @@ void main() {
       expect(t.widget<FilledButton>(dugme).onPressed, isNull);
       await t.pumpAndSettle();
       expect(kopru.baslatma, onceki + 1);
-      expect(find.text('Servis çalışıyor'), findsOneWidget);
+      expect(find.text('Hazır'), findsOneWidget);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
@@ -306,9 +324,11 @@ void main() {
     (t) async {
       addTearDown(() {
         kopru.servisCalisiyor = null;
+        kopru.sunshineYerel = false;
         kopru.baslatHatasi = null;
       });
       kopru.servisCalisiyor = false;
+      kopru.sunshineYerel = true;
       kopru.baslatHatasi = Exception('Başlatma iptal edildi.');
       await t.pumpWidget(
         const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
@@ -391,15 +411,50 @@ void main() {
   testWidgets(
     'Sunshine servisi çalışırken başlat düğmesi görünmez',
     (t) async {
-      addTearDown(() => kopru.servisCalisiyor = null);
+      addTearDown(() {
+        kopru.servisCalisiyor = null;
+        kopru.sunshineYerel = false;
+      });
       kopru.servisCalisiyor = true;
+      kopru.sunshineYerel = true;
       await t.pumpWidget(
         const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
       );
       await t.tap(find.byTooltip('Bu bilgisayarda oyun yayını'));
       await t.pumpAndSettle();
-      expect(find.text('Servis çalışıyor'), findsOneWidget);
+      expect(find.text('Hazır'), findsOneWidget);
+      expect(find.text('Servis çalışıyor'), findsNothing);
       expect(find.text('Sunshine’ı başlat'), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Kurulu ama yerel olmayan Sunshine için hazırla düğmesi görünür, teknik yönlendirme çıkmaz',
+    (t) async {
+      addTearDown(() {
+        kopru.servisCalisiyor = null;
+        kopru.sunshineYerel = false;
+      });
+      kopru.servisCalisiyor = true;
+      kopru.sunshineYerel = false;
+      final once = kopru.kurulum;
+      await t.pumpWidget(
+        const MaterialApp(home: Scaffold(body: SunshineDugmesi())),
+      );
+      await t.tap(find.byTooltip('Bu bilgisayarda oyun yayını'));
+      await t.pumpAndSettle();
+      expect(find.text('Oyun yayınını hazırla'), findsOneWidget);
+      expect(find.text('Servis çalışıyor'), findsNothing);
+      expect(find.text('Hazır'), findsNothing);
+      expect(find.text('Eşleştir'), findsNothing);
+      expect(find.textContaining('Gelişmiş bölümündeki'), findsNothing);
+      await t.tap(find.text('Oyun yayınını hazırla'));
+      await t.pumpAndSettle();
+      expect(kopru.kurulum, once + 1);
+      expect(find.text('Oyun yayınını hazırla'), findsNothing);
+      expect(find.text('Hazır'), findsOneWidget);
+      expect(find.text('Eşleştir'), findsOneWidget);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );

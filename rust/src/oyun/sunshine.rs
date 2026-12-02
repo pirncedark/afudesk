@@ -58,6 +58,7 @@ fn kurulum() -> Result<Kurulum, String> {
 $service = Get-CimInstance Win32_Service -Filter "Name='SunshineService' OR Name='SunshineSvc'" -OperationTimeoutSec 3 -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
 $dirs = @()
 if ($service.PathName -match '^"?(.*?)[\\/]tools[\\/]sunshinesvc\.exe"?(?:\s|$)') { $dirs += $Matches[1] }
+elseif ($service.PathName -match '^"?(.*?)[\\/]tools[\\/]sunshinesvc\.exe"?(?:\s|$)') { $dirs += $Matches[1] }
 $dirs += @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Sunshine' }
 $file = $dirs | ForEach-Object { Get-Item -LiteralPath (Join-Path $_ 'sunshine.exe') -ErrorAction SilentlyContinue } | Select-Object -First 1
 $gpu = @(Get-CimInstance Win32_VideoController -OperationTimeoutSec 3 -ErrorAction SilentlyContinue | ForEach-Object { if ($_.PNPDeviceID) { $_.PNPDeviceID } })
@@ -201,7 +202,7 @@ pub fn durum() -> Result<SunshineDurumu, String> {
     }
     Ok(SunshineDurumu {
         yonetim_portu: conf.as_deref().and_then(|s| yonetim_portu(s).ok()),
-        kurulu: k.exe.is_some() || k.servis.is_some(),
+        kurulu: sunshine_kurulu(&k),
         servis_calisiyor: k.servis,
         servis_adi: k.servis_adi,
         surum: k.surum.filter(|v| !v.trim().is_empty()),
@@ -291,6 +292,7 @@ fn servis_baslat(ad: &str) -> Result<(), String> {
 
 pub const SABIT_SURUM: &str = "v2026.914.233613";
 
+#[cfg(any(windows, test))]
 fn kurulum_sonucu(sonuc: Result<u32, ()>) -> Result<(), String> {
     match sonuc {
         Ok(0) => Ok(()),
@@ -299,8 +301,13 @@ fn kurulum_sonucu(sonuc: Result<u32, ()>) -> Result<(), String> {
         Ok(21) => Err("Kurulum dosyası indirilemedi, bağlantını kontrol edip yeniden dene.".into()),
         Ok(22) => Err("Kurulum dosyası doğrulanamadı, yeniden dene.".into()),
         Ok(24) => Err("Yayın hizmeti başlatılamadı, bilgisayarı yeniden başlatıp dene.".into()),
+        Ok(25) => Err("Oyun yayını ayarlanamadı, yeniden dene.".into()),
         _ => Err("Oyun yayını kurulamadı, yeniden dene.".into()),
     }
+}
+
+fn sunshine_kurulu(k: &Kurulum) -> bool {
+    k.exe.is_some() || k.servis.is_some()
 }
 
 #[cfg(windows)]
@@ -314,7 +321,12 @@ pub fn kur() -> Result<(), String> {
             return Err("Kurulum sürüyor, tamamlanmasını bekle.".into());
         }
     };
-    let script = KURULUM_BETIGI.replace("@VERSION@", SABIT_SURUM);
+    let k = kurulum()?;
+    let (script, zaman_asimi) = if sunshine_kurulu(&k) {
+        (yerel_guncelle_betigi(), 120_000)
+    } else {
+        (kurulum_betigi(), 960_000)
+    };
     let kod = STANDARD.encode(
         script
             .encode_utf16()
@@ -324,7 +336,7 @@ pub fn kur() -> Result<(), String> {
     kurulum_sonucu(yetkili_calistir(
         r"WindowsPowerShell\v1.0\powershell.exe",
         &format!("-NoLogo -NoProfile -NonInteractive -EncodedCommand {kod}"),
-        960_000,
+        zaman_asimi,
     ))
 }
 
@@ -334,8 +346,212 @@ pub fn kur() -> Result<(), String> {
 }
 
 #[cfg(windows)]
+const SERVIS_VE_CONF_ORTAK_PS: &str = r#"
+function Find-SunshineService([string]$prefer) {
+    [void][Reflection.Assembly]::Load('System.ServiceProcess, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')
+    $names = if ($prefer) { @($prefer) } else { @('SunshineService','SunshineSvc') }
+    foreach ($name in $names) {
+        $cand = [System.ServiceProcess.ServiceController]::new($name)
+        try {
+            $cand.Refresh()
+            if ($null -ne $cand.Status) { return $cand }
+        } catch { }
+        $cand.Dispose()
+    }
+    return $null
+}
+
+function Find-SunshineConf([string]$svcName) {
+    $dirs = @()
+    try {
+        $img = (Get-ItemProperty -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Services\' + $svcName) -Name ImagePath -ErrorAction Stop).ImagePath
+        if ($img) {
+            $img = [Environment]::ExpandEnvironmentVariables($img)
+            if ($img -match '^"?(.*?)[\\/]tools[\\/]sunshinesvc\.exe"?(?:\s|$)') { $dirs += $Matches[1] }
+            elseif ($img -match '^"?(.*?)[\\/]sunshinesvc\.exe"?(?:\s|$)') { $dirs += $Matches[1] }
+        }
+    } catch { }
+    $dirs += @([Environment]::GetFolderPath('ProgramFiles'), [Environment]::GetFolderPath('ProgramFilesX86')) | Where-Object { $_ } | ForEach-Object { [IO.Path]::Combine($_, 'Sunshine') }
+    $root = $dirs | Where-Object { [IO.File]::Exists([IO.Path]::Combine($_, 'sunshine.exe')) } | Select-Object -First 1
+    if (!$root) { throw 'root' }
+    return [IO.Path]::Combine([IO.Path]::Combine($root, 'config'), 'sunshine.conf')
+}
+
+function Write-SunshineConfBytes([string]$confPath, [byte[]]$outBytes) {
+    $confDir = [IO.Path]::GetDirectoryName($confPath)
+    [void][IO.Directory]::CreateDirectory($confDir)
+    $exists = [IO.File]::Exists($confPath)
+    if ($exists -and (([IO.File]::GetAttributes($confPath) -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        throw 'reparse'
+    }
+    $tmp = $confPath + '.tmp-' + [Guid]::NewGuid().ToString('N')
+    try {
+        [IO.File]::WriteAllBytes($tmp, $outBytes)
+        if ($exists) {
+            [IO.File]::Replace($tmp, $confPath, [System.Management.Automation.Language.NullString]::Value)
+        } else {
+            [IO.File]::Move($tmp, $confPath)
+        }
+    } finally {
+        try { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } } catch { }
+    }
+}
+
+function Stop-SunshineService($svc) {
+    $svc.Refresh()
+    if ($svc.Status -eq 'StartPending' -or $svc.Status -eq 'ContinuePending') {
+        $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+        $svc.Refresh()
+    }
+    if ($svc.Status -eq 'Running' -or $svc.Status -eq 'Paused' -or $svc.Status -eq 'PausePending') {
+        $svc.Stop()
+        $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+    } elseif ($svc.Status -eq 'StopPending') {
+        $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+    }
+}
+
+function Start-SunshineService($svc) {
+    $svc.Refresh()
+    if ($svc.Status -eq 'Stopped') { $svc.Start() }
+    elseif ($svc.Status -eq 'Paused') { $svc.Continue() }
+    $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+}
+"#;
+
+#[cfg(windows)]
+const CONF_GUNCELLE_PS: &str = r#"
+function Update-SunshineLocalText([string]$text) {
+    $eol = if ($text.Contains("`r`n")) { "`r`n" } elseif ($text.Contains("`n")) { "`n" } else { "`r`n" }
+    $sb = [Text.StringBuilder]::new($text.Length + 32)
+    $depth = 0
+    $updated = $false
+    $pos = 0
+    $len = $text.Length
+    $ws = [char[]]@(' ', "`t")
+    while ($pos -lt $len) {
+        $nl = $text.IndexOf([char]"`n", $pos)
+        if ($nl -ge 0) {
+            $rawLine = $text.Substring($pos, $nl - $pos + 1)
+            $pos = $nl + 1
+        } else {
+            $rawLine = $text.Substring($pos)
+            $pos = $len
+        }
+        if ($rawLine.EndsWith("`r`n")) {
+            $line = $rawLine.Substring(0, $rawLine.Length - 2)
+            $ending = "`r`n"
+        } elseif ($rawLine.EndsWith("`n")) {
+            $line = $rawLine.Substring(0, $rawLine.Length - 1)
+            $ending = "`n"
+        } else {
+            $line = $rawLine
+            $ending = ''
+        }
+        $changed = $false
+        $listText = $null
+        if ($depth -gt 0) {
+            $listText = $line
+        } else {
+            $eq = $line.IndexOf([char]'=')
+            if ($eq -ge 0) {
+                $key = $line.Substring(0, $eq)
+                $val = $line.Substring($eq + 1)
+                if ($key.IndexOf([char]'#') -lt 0) {
+                    if ($key.Trim($ws) -ceq 'origin_web_ui_allowed') {
+                        $changed = $true
+                        $updated = $true
+                    } else {
+                        $valTrim = $val.TrimStart($ws)
+                        if ($valTrim.StartsWith('[')) { $listText = $valTrim }
+                    }
+                }
+            }
+        }
+        if ($null -ne $listText) {
+            for ($i = 0; $i -lt $listText.Length; $i++) {
+                $ch = $listText[$i]
+                if ($ch -eq '[') { $depth++ }
+                elseif ($ch -eq ']') {
+                    if ($depth -gt 0) { $depth-- }
+                    if ($depth -eq 0) { break }
+                }
+            }
+        }
+        if ($changed) {
+            [void]$sb.Append('origin_web_ui_allowed = pc').Append($ending)
+        } else {
+            [void]$sb.Append($rawLine)
+        }
+    }
+    if (-not $updated) {
+        if ($len -gt 0 -and -not $text.EndsWith("`n")) {
+            [void]$sb.Append($eol)
+        }
+        [void]$sb.Append('origin_web_ui_allowed = pc').Append($eol)
+    }
+    return $sb.ToString()
+}
+
+function Update-SunshineLocalConf([string]$confPath) {
+    $exists = [IO.File]::Exists($confPath)
+    if ($exists -and (([IO.File]::GetAttributes($confPath) -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        throw 'reparse'
+    }
+    [byte[]]$raw = @()
+    if ($exists) { $raw = [IO.File]::ReadAllBytes($confPath) }
+    $hasBom = ($raw.Length -ge 3 -and $raw[0] -eq 0xEF -and $raw[1] -eq 0xBB -and $raw[2] -eq 0xBF)
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $text = if ($hasBom) {
+        if ($raw.Length -gt 3) { $utf8.GetString($raw, 3, $raw.Length - 3) } else { '' }
+    } else {
+        if ($raw.Length -gt 0) { $utf8.GetString($raw) } else { '' }
+    }
+    $outText = Update-SunshineLocalText $text
+    $body = $utf8.GetBytes($outText)
+    if ($hasBom) {
+        $outBytes = New-Object byte[] ($body.Length + 3)
+        $outBytes[0] = 0xEF; $outBytes[1] = 0xBB; $outBytes[2] = 0xBF
+        [Array]::Copy($body, 0, $outBytes, 3, $body.Length)
+    } else {
+        $outBytes = $body
+    }
+    Write-SunshineConfBytes $confPath $outBytes
+}
+
+function Set-SunshineLocal {
+    $svc = Find-SunshineService ''
+    if (!$svc) { return 24 }
+    try {
+        try {
+            $confPath = Find-SunshineConf $svc.ServiceName
+            Update-SunshineLocalConf $confPath
+        } catch { return 25 }
+        Stop-SunshineService $svc
+        Start-SunshineService $svc
+        return 0
+    } catch { return 24 } finally { $svc.Dispose() }
+}
+"#;
+
+#[cfg(windows)]
+fn yerel_guncelle_betigi() -> String {
+    format!("$ErrorActionPreference = 'Stop'\n{SERVIS_VE_CONF_ORTAK_PS}\n{CONF_GUNCELLE_PS}\nexit (Set-SunshineLocal)")
+}
+
+#[cfg(windows)]
+fn kurulum_betigi() -> String {
+    KURULUM_BETIGI
+        .replace("@VERSION@", SABIT_SURUM)
+        .replace("@ORTAK@", SERVIS_VE_CONF_ORTAK_PS)
+        .replace("@CONF_GUNCELLE@", CONF_GUNCELLE_PS)
+}
+
+#[cfg(windows)]
 const KURULUM_BETIGI: &str = r#"
 $ErrorActionPreference = 'Stop'
+@ORTAK@
+@CONF_GUNCELLE@
 $arch = $env:PROCESSOR_ARCHITEW6432
 if (!$arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
 switch ($arch) {
@@ -384,24 +600,7 @@ try {
         if ($process.ExitCode -notin 0,3010) { throw 'install' }
     } finally { $process.Dispose() }
 
-    $exitCode = 24
-    [void][Reflection.Assembly]::Load('System.ServiceProcess, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')
-    $svc = $null
-    foreach ($name in 'SunshineService','SunshineSvc') {
-        $cand = [System.ServiceProcess.ServiceController]::new($name)
-        try {
-            $cand.Refresh()
-            if ($null -ne $cand.Status) { $svc = $cand; break }
-        } catch { }
-        $cand.Dispose()
-    }
-    if (!$svc) { throw 'service' }
-    try {
-        if ($svc.Status -eq 'Stopped') { $svc.Start() }
-        elseif ($svc.Status -eq 'Paused') { $svc.Continue() }
-        $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
-    } finally { $svc.Dispose() }
-    $exitCode = 0
+    $exitCode = Set-SunshineLocal
 } catch { } finally {
     try { if ($msi -and [IO.File]::Exists($msi)) { [IO.File]::Delete($msi) } } catch { }
     try { if ($dir -and [IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir) } } catch { }
@@ -673,7 +872,7 @@ mod tests {
     #[test]
     fn kurulum_sonucu_turkce_tek_cumle_doner() {
         assert_eq!(kurulum_sonucu(Ok(0)), Ok(()));
-        for kod in [Ok(1223), Ok(20), Ok(21), Ok(22), Ok(23), Ok(24), Ok(1), Err(())] {
+        for kod in [Ok(1223), Ok(20), Ok(21), Ok(22), Ok(23), Ok(24), Ok(25), Ok(1), Err(())] {
             let mesaj = kurulum_sonucu(kod).unwrap_err();
             assert!(!mesaj.is_empty() && !mesaj.contains('\n'), "mesaj: {mesaj}");
         }
@@ -681,6 +880,99 @@ mod tests {
             kurulum_sonucu(Ok(1223)).unwrap_err(),
             "Kurulum iptal edildi, hazır olduğunda yeniden dene."
         );
+    }
+
+    #[test]
+    fn kurulu_yayin_yeniden_kurulmaz() {
+        assert!(!sunshine_kurulu(&Kurulum::default()));
+        for servis in [true, false] {
+            assert!(sunshine_kurulu(&Kurulum { servis: Some(servis), ..Kurulum::default() }));
+        }
+        assert!(sunshine_kurulu(&Kurulum { exe: Some("sunshine.exe".into()), ..Kurulum::default() }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_betikleri_gecerli_ve_conf_baytlari_korunur() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use std::os::windows::process::CommandExt;
+
+        let ps = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+
+        // 1) Üretilen tüm PowerShell betiklerinin söz dizimi hatasız olmalı.
+        for (ad, betik) in [
+            ("kurulum", kurulum_betigi()),
+            ("yerel_guncelle", yerel_guncelle_betigi()),
+        ] {
+            let b64 = STANDARD.encode(betik.as_bytes());
+            let denetim = format!(
+                "$s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')); \
+                 $t = $null; $e = $null; \
+                 [void][System.Management.Automation.Language.Parser]::ParseInput($s, [ref]$t, [ref]$e); \
+                 if ($e.Count -gt 0) {{ $e | Out-String | Write-Error; exit 1 }}"
+            );
+            let out = std::process::Command::new(&ps)
+                .creation_flags(0x08000000)
+                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &denetim])
+                .output()
+                .expect("powershell parser");
+            assert!(
+                out.status.success(),
+                "PowerShell söz dizimi hatası ({ad}): {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        let gecici = tempfile::tempdir().unwrap();
+        let kok = gecici.path();
+        let pc = "origin_web_ui_allowed = pc";
+        let ornekler = [
+            ("yok", None, format!("{pc}\r\n")),
+            ("bos", Some(""), format!("{pc}\r\n")),
+            ("bom", Some("\u{feff}origin_web_ui_allowed = lan\r\n"), format!("\u{feff}{pc}\r\n")),
+            ("yorum", Some("# origin_web_ui_allowed = wan\n"), format!("# origin_web_ui_allowed = wan\n{pc}\n")),
+            ("liste", Some("prepare = [\norigin_web_ui_allowed = lan\n]"), format!("prepare = [\norigin_web_ui_allowed = lan\n]\n{pc}\n")),
+            ("guncelle", Some("port = 1\r\n origin_web_ui_allowed = wan"), format!("port = 1\r\n{pc}")),
+        ];
+
+        let mut komutlar = String::new();
+        komutlar.push_str("$ErrorActionPreference = 'Stop'\n");
+        komutlar.push_str(SERVIS_VE_CONF_ORTAK_PS);
+        komutlar.push_str(CONF_GUNCELLE_PS);
+        for (ad, icerik, _) in &ornekler {
+            let yol = kok.join(ad);
+            if let Some(metin) = icerik {
+                std::fs::write(&yol, metin.as_bytes()).unwrap();
+            }
+            let yol_b64 = STANDARD.encode(yol.to_string_lossy().as_bytes());
+            komutlar.push_str(&format!(
+                "Update-SunshineLocalConf ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{yol_b64}')))\n"
+            ));
+        }
+
+        let kod = STANDARD.encode(
+            komutlar
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        let out = std::process::Command::new(&ps)
+            .creation_flags(0x08000000)
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &kod])
+            .output()
+            .expect("powershell conf test");
+        assert!(
+            out.status.success(),
+            "PowerShell conf güncelleme başarısız: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        for (ad, _, beklenen) in &ornekler {
+            let gercek = std::fs::read_to_string(kok.join(ad)).unwrap();
+            assert_eq!(&gercek, beklenen, "{ad}");
+            assert!(yalniz_yerel(&gercek));
+        }
     }
 
     #[cfg(not(windows))]
