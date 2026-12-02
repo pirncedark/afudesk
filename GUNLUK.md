@@ -39,3 +39,4 @@
 2026-12-02 · AfuDesk 12. tur Dart/Android bulguları (1-4) düzeltildi. Çıkışta kasa sırası, host durunca cihaz listesinin güncellenmesi, Android çıkışını yeniden deneme ve klavye yön tuşları. Flutter 89/89, analyze temiz, Kotlin derlendi.
 2026-12-02 · AfuDesk 12. tur Rust/köprü bulguları (1-3) düzeltildi (izleyici nesli+take aynı kilitte, oyun kolu izni oturuma ait/nesil kontrollü, Google tamamla kayıt öncesi MOTOR_NESLI kontrolü) · feature/game-mode (kopru 51/51, cargo check ok)
 2026-12-03 · Bağlanma ve oturum kartlarına altın halka ve hareketi azaltma desteği eklendi; Flutter 3.44.9 analiz temiz, 336 test geçti (3c45473 / 2750654).
+2026-12-03 | AfuDesk 1.10.25 release notes ready; versionCode 39, v1.10.25 release pipeline.
