@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../motor.dart';
 import '../tema.dart';
+import '../bilesenler/oturum_hareketi.dart';
 import 'oturum.dart';
 
 class BaglanSayfasi extends StatefulWidget {
@@ -65,58 +66,66 @@ class _BaglanDurum extends State<BaglanSayfasi> {
             child: ListView(
               padding: const EdgeInsets.all(24),
               children: [
-                CamKatman.arka(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        'Sana gönderilen kodu ve parolayı gir.',
-                        style: TextStyle(color: cam.ikincilMetin),
-                      ),
-                      const SizedBox(height: 16),
-                      TextField(
-                        key: const Key('baglan_kod'),
-                        controller: _kod,
-                        minLines: 3,
-                        maxLines: 5,
-                        style: const TextStyle(
-                          fontFamily: 'Consolas',
-                          fontSize: 12,
+                OturumKartGirisi(
+                  child: CamKatman.arka(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'Sana gönderilen kodu ve parolayı gir.',
+                          style: TextStyle(color: cam.ikincilMetin),
                         ),
-                        decoration: InputDecoration(
-                          labelText: 'Bağlantı kodu',
-                          hintText: 'AFU2.…',
-                          errorText: _kodHata,
-                          suffixIcon: IconButton(
-                            key: const Key('baglan_yapistir'),
-                            tooltip: 'Yapıştır',
-                            icon: const Icon(Icons.content_paste_rounded),
-                            onPressed: _yapistir,
+                        const SizedBox(height: 16),
+                        TextField(
+                          key: const Key('baglan_kod'),
+                          controller: _kod,
+                          minLines: 3,
+                          maxLines: 5,
+                          style: const TextStyle(
+                            fontFamily: 'Consolas',
+                            fontSize: 12,
+                          ),
+                          decoration: InputDecoration(
+                            labelText: 'Bağlantı kodu',
+                            hintText: 'AFU2.…',
+                            errorText: _kodHata,
+                            suffixIcon: IconButton(
+                              key: const Key('baglan_yapistir'),
+                              tooltip: 'Yapıştır',
+                              icon: const Icon(Icons.content_paste_rounded),
+                              onPressed: _yapistir,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 14),
-                      TextField(
-                        key: const Key('baglan_parola'),
-                        controller: _parola,
-                        obscureText: false,
-                        keyboardType: TextInputType.number,
-                        style: const TextStyle(fontSize: 20, letterSpacing: 4),
-                        decoration: InputDecoration(
-                          labelText: 'Parola',
-                          errorText: _parolaHata,
+                        const SizedBox(height: 14),
+                        TextField(
+                          key: const Key('baglan_parola'),
+                          controller: _parola,
+                          obscureText: false,
+                          keyboardType: TextInputType.number,
+                          style: const TextStyle(
+                            fontSize: 20,
+                            letterSpacing: 4,
+                          ),
+                          decoration: InputDecoration(
+                            labelText: 'Parola',
+                            errorText: _parolaHata,
+                          ),
+                          onSubmitted: (_) => _baglan(),
                         ),
-                        onSubmitted: (_) => _baglan(),
-                      ),
-                      const SizedBox(height: 20),
-                      FilledButton.icon(
-                        key: const Key('baglan_dugme'),
-                        onPressed: _baglan,
-                        icon: const Icon(Icons.login_rounded),
-                        label: const Text('Bağlan'),
-                      ),
-                    ],
+                        const SizedBox(height: 20),
+                        FilledButton.icon(
+                          key: const Key('baglan_dugme'),
+                          style: const ButtonStyle(
+                            foregroundBuilder: oturumDugmeIcerigi,
+                          ),
+                          onPressed: _baglan,
+                          icon: const Icon(Icons.login_rounded),
+                          label: const Text('Bağlan'),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],

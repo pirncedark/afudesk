@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:afudesk/bilesenler/oturum_hareketi.dart';
 import 'package:afudesk/motor.dart';
 import 'package:afudesk/oyun_kolu.dart';
 import 'package:afudesk/sayfalar/oturum.dart';
@@ -300,7 +301,7 @@ void main() {
     );
     expect(t.takeException(), isNull);
     expect(find.byType(ErrorWidget), findsNothing);
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(AltinHalka), findsOneWidget);
 
     final kayit2 = ui.PictureRecorder();
     ui.Canvas(kayit2);

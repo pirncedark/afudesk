@@ -46,6 +46,12 @@ bool _kareVar(WidgetTester t) => find.byKey(const Key('oturum_kare')).evaluate()
 
 Uint8List gri(int g, int y) => Uint8List.fromList(List.filled(g * y * 4, 128));
 
+void kesRenkleriniDogrula(ButtonStyle stil, GloryCamTemasi cam) {
+  expect(stil.backgroundColor!.resolve({}), cam.katman1);
+  expect(stil.foregroundColor!.resolve({}), cam.vurguMetin);
+  expect(stil.side!.resolve({})!.color, cam.parlakKenar);
+}
+
 void main() {
   group('Ana ekran', () {
     testWidgets('iki seçenek ve Afu uygulamaları görünür', (t) async {
@@ -133,7 +139,9 @@ expect(m.cagrilar, contains('kabul:true:true'));
       await t.pump();
       expect(find.text('Veli ekranını görüyor'), findsOneWidget);
       expect(find.text('Fare ve klavyeyi kullanabiliyor.'), findsOneWidget);
-      await t.tap(find.byKey(const Key('ver_kes')));
+      final kes = find.byKey(const Key('ver_kes'));
+      kesRenkleriniDogrula(t.widget<FilledButton>(kes).style!, GloryCamTemasi.of(t.element(kes)));
+      await t.tap(kes);
       expect(m.cagrilar, contains('kes'));
     });
 
@@ -367,6 +375,23 @@ expect(m.cagrilar, contains('kabul:true:true'));
       await t.tap(find.byKey(const Key('baglan_dugme')));
       await gec(t);
       return m;
+    }
+
+    for (final mod in [ThemeMode.light, ThemeMode.dark]) {
+      testWidgets('Onay beklerken dar ve geniş kes düğmesi ($mod)', (t) async {
+        final onceki = temaModuBildirici.value;
+        addTearDown(() => temaModuBildirici.value = onceki);
+        temaModuBildirici.value = mod;
+        final m = await oturumAc(t);
+        m.izleyici.add(IzleyiciOlay('bekliyor', ad: 'AFU'));
+        await t.pump();
+        final cam = mod == ThemeMode.light ? GloryCamTemasi.acik : GloryCamTemasi.koyu;
+        final kes = find.byKey(const Key('oturum_kes'));
+        kesRenkleriniDogrula(t.widget<OutlinedButton>(kes).style!, cam);
+        t.view.physicalSize = const Size(390, 800);
+        await t.pump();
+        kesRenkleriniDogrula(t.widget<IconButton>(kes).style!, cam);
+      });
     }
 
     testWidgets('bağlanıyor → onay bekleniyor → görüntü', (t) async {

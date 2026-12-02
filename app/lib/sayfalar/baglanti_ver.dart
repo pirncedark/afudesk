@@ -570,8 +570,9 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
               FilledButton.icon(
                 key: const Key('ver_kes'),
                 style: FilledButton.styleFrom(
-                  backgroundColor: Renk.tehlike,
-                  foregroundColor: Colors.white,
+                  backgroundColor: cam.katman1,
+                  foregroundColor: cam.vurguMetin,
+                  side: BorderSide(color: cam.parlakKenar),
                 ),
                 onPressed: () => widget.motor.hostKes(),
                 icon: const Icon(Icons.link_off),
