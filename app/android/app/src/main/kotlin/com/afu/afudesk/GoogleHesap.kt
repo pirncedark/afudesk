@@ -38,12 +38,13 @@ class GoogleHesap(private val activity: FlutterActivity) {
 
     private val depo = GoogleGuvenliDepo(activity)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val executor = Executors.newSingleThreadExecutor()
+    private val executor = Executors.newCachedThreadPool()
     private val secureRandom = SecureRandom()
 
     private var generation = 0L
     private var pending: PendingAuth? = null
     private var inFlightResult: MethodChannel.Result? = null
+    private var inFlightSilent = false
     private var resumeCancelRunnable: Runnable? = null
 
     private fun activeClientId(): String = BuildConfig.GOOGLE_ANDROID_CLIENT_ID
@@ -58,13 +59,16 @@ class GoogleHesap(private val activity: FlutterActivity) {
                     )
                 )
                 "giris" -> {
+                    val sessiz = call.argument<Boolean>("sessiz") ?: false
+                    if (!sessiz && pending == null && inFlightResult != null && inFlightSilent) {
+                        cancelActive("G1")
+                    }
                     if (pending != null || inFlightResult != null) {
                         fail(result)
                         return
                     }
                     val requestGeneration = ++generation
                     val nonce = requireNotNull(call.argument<String>("nonce"))
-                    val sessiz = call.argument<Boolean>("sessiz") ?: false
                     require(nonce.length in 43..256)
                     val clientId = activeClientId()
                     if (!clientId.endsWith(".apps.googleusercontent.com") || clientId.any { it.isWhitespace() }) {
@@ -78,6 +82,7 @@ class GoogleHesap(private val activity: FlutterActivity) {
                             return
                         }
                         inFlightResult = result
+                        inFlightSilent = true
                         executor.execute { refreshSession(requestGeneration, clientId, refreshToken, result) }
                         return
                     }
@@ -124,6 +129,10 @@ class GoogleHesap(private val activity: FlutterActivity) {
                         if (pending === auth) pending = null
                         fail(result, e, "G2")
                     }
+                }
+                "iptal" -> {
+                    cancelActive("G1")
+                    result.success(null)
                 }
                 "cikis" -> {
                     cancelActive("G1")
@@ -187,6 +196,7 @@ class GoogleHesap(private val activity: FlutterActivity) {
         }
 
         inFlightResult = auth.result
+        inFlightSilent = false
         executor.execute { exchangeCode(auth, code) }
         return true
     }
@@ -295,6 +305,7 @@ class GoogleHesap(private val activity: FlutterActivity) {
                     // an hour later; fail the sign-in instead.
                     if (refreshToken.isEmpty() || refreshToken.length > 16_384) {
                         inFlightResult = null
+                        inFlightSilent = false
                         fail(auth.result, null, "G3", status)
                         return@post
                     }
@@ -302,10 +313,12 @@ class GoogleHesap(private val activity: FlutterActivity) {
                         saveRefreshToken(refreshToken)
                     } catch (e: Exception) {
                         inFlightResult = null
+                        inFlightSilent = false
                         fail(auth.result, e, "G9", status)
                         return@post
                     }
                     inFlightResult = null
+                    inFlightSilent = false
                     auth.result.success(mapOf("idToken" to idToken, "accessToken" to accessToken))
                 }
             }
@@ -345,6 +358,7 @@ class GoogleHesap(private val activity: FlutterActivity) {
                                     depo.sil()
                                 } catch (_: Exception) {}
                                 inFlightResult = null
+                                inFlightSilent = false
                                 fail(result, null, "G6", status)
                             }
                         }
@@ -384,6 +398,7 @@ class GoogleHesap(private val activity: FlutterActivity) {
                         } catch (_: Exception) {}
                     }
                     inFlightResult = null
+                    inFlightSilent = false
                     result.success(
                         mapOf(
                             "idToken" to idToken,
@@ -432,6 +447,7 @@ class GoogleHesap(private val activity: FlutterActivity) {
         mainHandler.post {
             if (generation == requestGeneration && inFlightResult === result) {
                 inFlightResult = null
+                inFlightSilent = false
                 fail(result, e, code, status)
             }
         }
@@ -467,6 +483,7 @@ class GoogleHesap(private val activity: FlutterActivity) {
         pending = null
         val activeInFlight = inFlightResult
         inFlightResult = null
+        inFlightSilent = false
         if (activePending != null) fail(activePending.result, code = code)
         if (activeInFlight != null && activeInFlight !== activePending?.result) {
             fail(activeInFlight, code = code)

@@ -13,9 +13,14 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.Process
+import android.system.Os
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -392,25 +397,24 @@ class MainActivity : FlutterActivity() {
                         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                             .primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
                     } catch (_: Exception) { null }
-                    if (uri == null) {
+                    val yetki = uri?.authority
+                    if (uri == null ||
+                        uri.scheme != "content" ||
+                        yetki.isNullOrEmpty() ||
+                        yetki == packageName ||
+                        yetki.startsWith("$packageName.")
+                    ) {
                         result.success(null); return@setMethodCallHandler
                     }
                     try {
                         gorselIsci.execute {
                             val veri = try {
-                                val bitmap = if (Build.VERSION.SDK_INT >= 28) {
-                                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri))
-                                } else {
-                                    contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-                                }
-                                bitmap?.let {
-                                    try {
-                                        val baos = java.io.ByteArrayOutputStream()
-                                        it.compress(Bitmap.CompressFormat.PNG, 100, baos)
-                                        baos.toByteArray()
-                                    } finally { it.recycle() }
-                                }
-                            } catch (_: Exception) { null }
+                                panoGorselOku(uri)
+                            } catch (_: OutOfMemoryError) {
+                                null
+                            } catch (_: Exception) {
+                                null
+                            }
                             runOnUiThread { result.success(veri) }
                         }
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
@@ -418,6 +422,121 @@ class MainActivity : FlutterActivity() {
                     }
                 } else result.notImplemented()
             }
+    }
+
+    private fun ozelDizinIciMi(yol: String): Boolean {
+        val ozelKokler = listOfNotNull(
+            applicationInfo.dataDir,
+            filesDir?.absolutePath,
+            cacheDir?.absolutePath,
+            externalCacheDir?.absolutePath,
+            getExternalFilesDir(null)?.absolutePath
+        )
+        val temiz = try { File(yol).canonicalPath } catch (_: Exception) { yol }
+        return ozelKokler.any { kok ->
+            val temizKok = try { File(kok).canonicalPath } catch (_: Exception) { kok }
+            temiz == temizKok || temiz.startsWith("$temizKok${File.separator}")
+        }
+    }
+
+    private fun panoKaynaginiOku(uri: Uri, ustSinirBayt: Int): ByteArray? {
+        return contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+            val pfd = afd.parcelFileDescriptor ?: return null
+            if (Os.fstat(pfd.fileDescriptor).st_uid == Process.myUid()) return null
+            val gercekYol = try { Os.readlink("/proc/self/fd/${pfd.fd}") } catch (_: Exception) { null }
+            if (gercekYol != null && gercekYol.startsWith("/") && ozelDizinIciMi(gercekYol)) {
+                return null
+            }
+            if (afd.declaredLength > ustSinirBayt) return null
+            afd.createInputStream().use { kaynak ->
+                val cikti = ByteArrayOutputStream()
+                val tampon = ByteArray(64 * 1024)
+                var toplam = 0
+                while (true) {
+                    val n = kaynak.read(tampon)
+                    if (n < 0) break
+                    toplam += n
+                    require(toplam <= ustSinirBayt)
+                    cikti.write(tampon, 0, n)
+                }
+                cikti.toByteArray().takeIf { it.isNotEmpty() }
+            }
+        }
+    }
+
+    private fun panoGorselOku(uri: Uri): ByteArray? {
+        val ustSinirBayt = 20 * 1024 * 1024
+        val ustSinirKenar = 4096
+        val kaynakVeri = panoKaynaginiOku(uri, ustSinirBayt) ?: return null
+        val bitmap: Bitmap = if (Build.VERSION.SDK_INT >= 28) {
+            ImageDecoder.decodeBitmap(
+                ImageDecoder.createSource(ByteBuffer.wrap(kaynakVeri))
+            ) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val g = info.size.width
+                val y = info.size.height
+                require(g > 0 && y > 0)
+                if (g > ustSinirKenar || y > ustSinirKenar) {
+                    val oran = minOf(
+                        ustSinirKenar.toDouble() / g,
+                        ustSinirKenar.toDouble() / y
+                    )
+                    decoder.setTargetSize(
+                        (g * oran).toInt().coerceAtLeast(1),
+                        (y * oran).toInt().coerceAtLeast(1)
+                    )
+                }
+            }
+        } else {
+            val olcu = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(kaynakVeri, 0, kaynakVeri.size, olcu)
+            val g = olcu.outWidth
+            val y = olcu.outHeight
+            if (g <= 0 || y <= 0) return null
+            var ornek = 1
+            while (g / ornek > ustSinirKenar * 2 || y / ornek > ustSinirKenar * 2) {
+                ornek *= 2
+            }
+            val ham = BitmapFactory.decodeByteArray(
+                kaynakVeri,
+                0,
+                kaynakVeri.size,
+                BitmapFactory.Options().apply { inSampleSize = ornek }
+            ) ?: return null
+            if (ham.width > ustSinirKenar || ham.height > ustSinirKenar) {
+                val oran = minOf(
+                    ustSinirKenar.toDouble() / ham.width,
+                    ustSinirKenar.toDouble() / ham.height
+                )
+                val kucuk = Bitmap.createScaledBitmap(
+                    ham,
+                    (ham.width * oran).toInt().coerceAtLeast(1),
+                    (ham.height * oran).toInt().coerceAtLeast(1),
+                    true
+                )
+                if (kucuk !== ham) ham.recycle()
+                kucuk
+            } else {
+                ham
+            }
+        }
+        try {
+            val cikti = ByteArrayOutputStream()
+            val sinirli = object : OutputStream() {
+                override fun write(b: Int) {
+                    require(cikti.size() + 1 <= ustSinirBayt)
+                    cikti.write(b)
+                }
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    require(len >= 0 && cikti.size().toLong() + len <= ustSinirBayt)
+                    cikti.write(b, off, len)
+                }
+            }
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, sinirli)) return null
+            return cikti.toByteArray()
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     override fun onDestroy() {

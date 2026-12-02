@@ -331,7 +331,9 @@ class _AnaSayfaDurum extends State<AnaSayfa> {
                 children: [
                   AfuLogo(boyut: 26),
                   SizedBox(width: 10),
-                  Text('AfuDesk'),
+                  Flexible(
+                    child: Text('AfuDesk', overflow: TextOverflow.ellipsis),
+                  ),
                 ],
               )
             : null,

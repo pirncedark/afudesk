@@ -330,11 +330,7 @@ class _AyarlarSayfasiDurum extends State<AyarlarSayfasi> {
   Future<void> _gelenBaglantiAyarla(bool acik) async {
     final motor = widget.motor;
     if (motor == null) return;
-    if (acik) {
-      motor.arkaPlanBaslat();
-    } else {
-      await motor.arkaPlanDurdur();
-    }
+    await motor.gelenBaglantiAyarla(acik);
     if (mounted) setState(() {});
   }
 

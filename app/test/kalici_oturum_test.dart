@@ -216,4 +216,105 @@ void main() {
     expect(ops.where((o) => o == 'tamamla').length, tamamlaSayisi);
     servis.dispose();
   });
+
+  testWidgets('Android sessiz yenileme ucustayken girisYap platformIptal ile G9 almadan girer', (
+    tester,
+  ) async {
+    final kasa = _Kasa();
+    Completer<Map<String, dynamic>>? aktifSessiz;
+    var iptalCagrildi = 0;
+    final servis = GercekHesapServisi(
+      kasa: kasa,
+      islem: (op, _) async {
+        if (op == 'geriYukle') throw StateError('android_sessiz');
+        if (op == 'baslat') return '{"nonce":"n-${DateTime.now().microsecondsSinceEpoch}"}';
+        if (op == 'tamamla') return '{"ad":"Google hesabın","eposta":"u@x.y","oturum":"yeni"}';
+        return '{}';
+      },
+      googleBaglan: (_) => const Stream<IzleyiciOlay>.empty(),
+      kes: () async {},
+      hostOlaylari: const Stream<HostOlay>.empty(),
+      platformIptal: () async {
+        iptalCagrildi++;
+        final bekleyen = aktifSessiz;
+        aktifSessiz = null;
+        if (bekleyen != null && !bekleyen.isCompleted) {
+          bekleyen.completeError(StateError('Google işlemi tamamlanamadı (G1)'));
+        }
+      },
+      platformGirisi: (nonce, {bool sessiz = false}) async {
+        if (aktifSessiz != null) {
+          throw StateError('Google işlemi tamamlanamadı (G9), yeniden dene.');
+        }
+        if (sessiz) {
+          aktifSessiz = Completer<Map<String, dynamic>>();
+          return aktifSessiz!.future;
+        }
+        return {'idToken': 'tok', 'accessToken': 'acc'};
+      },
+      tarayiciAc: (_) async => false,
+    );
+    final arka = servis.geriYukle();
+    await tester.pump();
+    expect(aktifSessiz, isNotNull);
+
+    await servis.girisYap();
+    await arka;
+    expect(iptalCagrildi, 1);
+    expect(servis.hesap?.eposta, 'u@x.y');
+    servis.dispose();
+  });
+
+  testWidgets('Windows geriYukle kilitte tamamlanirken girisYap duraklat ile G9 kilidini onler', (
+    tester,
+  ) async {
+    final kasa = _Kasa();
+    final geriYukleKapisi = Completer<void>();
+    var rustHesapAcik = false;
+    final ops = <String>[];
+    final servis = GercekHesapServisi(
+      kasa: kasa,
+      islem: (op, _) async {
+        ops.add(op);
+        switch (op) {
+          case 'geriYukle':
+            await geriYukleKapisi.future;
+            rustHesapAcik = true;
+            return '{"ad":"Eski","eposta":"eski@x.y","oturum":"eski"}';
+          case 'duraklat':
+            rustHesapAcik = false;
+            return '{}';
+          case 'iptal':
+            return '{}';
+          case 'baslat':
+            if (rustHesapAcik) {
+              throw StateError('Google işlemi tamamlanamadı (G9), yeniden giriş yap.');
+            }
+            return '{"url":"https://accounts.google.com/o/oauth2"}';
+          case 'tamamla':
+            rustHesapAcik = true;
+            return '{"ad":"Yeni","eposta":"yeni@x.y","oturum":"yeni"}';
+          default:
+            return '{}';
+        }
+      },
+      googleBaglan: (_) => const Stream<IzleyiciOlay>.empty(),
+      kes: () async {},
+      hostOlaylari: const Stream<HostOlay>.empty(),
+      platformGirisi: (nonce, {bool sessiz = false}) async =>
+          throw StateError('Masaüstü'),
+      tarayiciAc: (_) async => true,
+    );
+    final arka = servis.geriYukle();
+    await tester.pump();
+
+    final giris = servis.girisYap();
+    await tester.pump();
+    geriYukleKapisi.complete();
+    await Future.wait([arka, giris]);
+
+    expect(servis.hesap?.eposta, 'yeni@x.y');
+    expect(ops, ['geriYukle', 'duraklat', 'baslat', 'tamamla']);
+    servis.dispose();
+  });
 }

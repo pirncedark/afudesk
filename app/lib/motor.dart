@@ -155,6 +155,9 @@ abstract class Motor {
   /// Arka planda gelen bağlantıları dinlemeyi tamamen durdurur (`rust.hostDurdur`).
   Future<void> arkaPlanDurdur();
 
+  /// "Gelen bağlantılara hazır ol" tercihini kalıcı kaydedip dinleyiciyi açar/kapatır.
+  Future<void> gelenBaglantiAyarla(bool acik);
+
   /// Host olayları (arka plan dahil); onay penceresini uygulama kökü gösterir.
   Stream<HostOlay> get hostOlaylari;
 
@@ -214,6 +217,12 @@ abstract class Motor {
 
 /// Gerçek motor: Rust çekirdeği (flutter_rust_bridge).
 class RustMotor implements Motor {
+  RustMotor({
+    this.ayarOku = yerelAyarOku,
+    this.ayarYaz = yerelAyarYaz,
+  });
+  final Future<String?> Function(String) ayarOku;
+  final Future<void> Function(String, String) ayarYaz;
   String? _ozelCihazAdi;
 
   @override
@@ -241,8 +250,11 @@ class RustMotor implements Motor {
   @override
   Future<void> cihazAdiYukle() async {
     try {
-      final kayit = (await yerelAyarOku('cihazAdi'))?.trim();
+      final kayit = (await ayarOku('cihazAdi'))?.trim();
       _ozelCihazAdi = (kayit == null || kayit.isEmpty) ? null : kayit;
+    } catch (_) {}
+    try {
+      _arkaPlanTercihi = (await ayarOku('gelenBaglantiHazir')) != 'false';
     } catch (_) {}
   }
 
@@ -251,7 +263,7 @@ class RustMotor implements Motor {
     final temiz = ad.trim();
     _ozelCihazAdi = temiz.isEmpty ? null : temiz;
     try {
-      await yerelAyarYaz('cihazAdi', _ozelCihazAdi ?? '');
+      await ayarYaz('cihazAdi', _ozelCihazAdi ?? '');
     } catch (_) {}
     if (_arkaPlan && baglantiVerilebilir && _bagli == null) {
       _hostBaslatIc(
@@ -267,13 +279,14 @@ class RustMotor implements Motor {
   StreamSubscription<rust.HostOlayi>? _hostAbonelik;
   HostOlay? _sonHazir, _bagli;
   bool _arkaPlan = false;
+  bool _arkaPlanTercihi = true;
   bool _kodEkraniAcik = false;
   int _hostNesli = 0;
   String _sonHostParola = '';
   bool _sonHostUpnp = true;
 
   @override
-  bool get arkaPlanAcik => _arkaPlan;
+  bool get arkaPlanAcik => _arkaPlan && _arkaPlanTercihi;
 
   /// Host akışı aboneliğini iptal eder ve olay denetleyicisini kapatır.
   Future<void> dispose() async {
@@ -345,17 +358,37 @@ class RustMotor implements Motor {
   }
 
   @override
-  void arkaPlanBaslat() => _hostBaslatIc();
+  void arkaPlanBaslat() {
+    if (!_arkaPlanTercihi) return;
+    _hostBaslatIc();
+  }
 
   @override
   Future<void> arkaPlanDurdur() async {
+    final calisiyordu = _arkaPlan || _kodEkraniAcik;
+    _arkaPlanTercihi = false;
     _arkaPlan = false;
     _sonHazir = null;
     _bagli = null;
     _hostNesli++;
     _kodEkraniAcik = false;
-    rust.hostKodAc(acik: false);
-    await rust.hostDurdur();
+    if (calisiyordu) {
+      rust.hostKodAc(acik: false);
+      await rust.hostDurdur();
+    }
+  }
+
+  @override
+  Future<void> gelenBaglantiAyarla(bool acik) async {
+    _arkaPlanTercihi = acik;
+    try {
+      await ayarYaz('gelenBaglantiHazir', '$acik');
+    } catch (_) {}
+    if (acik) {
+      _hostBaslatIc();
+    } else {
+      await arkaPlanDurdur();
+    }
   }
 
   @override
@@ -394,6 +427,10 @@ class RustMotor implements Motor {
   @override
   Future<void> hostDurdur() async {
     _kodEkraniAcik = false;
+    if (!_arkaPlanTercihi) {
+      await arkaPlanDurdur();
+      return;
+    }
     rust.hostKodAc(acik: false);
   }
 

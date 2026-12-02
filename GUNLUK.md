@@ -25,3 +25,4 @@
 2026-12-02 · AfuDesk 6. tur A+B+C: Windows eklenti kaydı + Sunshine sabit sürüm oto kurulum (v2026.914.233613) + Codex 11 & Gemini 9 bulgu · feature/game-mode (rust 242, köprü 33, launcher 23, flutter 285, windows release ok)
 2026-12-02 · Oyun yayınını hazırla düğmesi yeni ve kurulu Sunshine için eşleştirme ayarını tek Windows onayıyla yapar.
 2026-12-02 · AfuDesk 7. tur Codex tarama bulguları (1-8) düzeltildi ve testlendi · feature/game-mode (rust 253, köprü 33, launcher 27, flutter 286, windows release ok)
+2026-12-02 · AfuDesk 7. tur Gemini tarama bulguları (1-9) düzeltildi ve testlendi · feature/game-mode (flutter analyze 0, flutter 296/296, android kotlin+dex ok)

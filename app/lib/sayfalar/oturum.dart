@@ -635,6 +635,8 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
       _sonKol = notr;
       _kolSonGonderim = DateTime.now();
       widget.motor.izleyiciKol(notr);
+    } else if (!_oyunKoluIzni) {
+      _sonKol = null;
     }
   }
 
@@ -694,12 +696,18 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
         _baglandi = true;
         _arkaPlandaKoptu = false;
         _donusSaat?.cancel();
+        if (!o.oyunKolu) {
+          _oyunKoluIzni = false;
+          _koluSifirla();
+        }
         setState(() {
           _yeniden = null;
           _asama = _Asama.bagli;
           _kontrol = o.kontrol;
           _dosyaIzni = o.dosya;
           _oyunKoluIzni = o.oyunKolu;
+          if (!o.dosya) _aktarimiSifirla();
+          if (!o.oyunKolu) _kolAcik = false;
         });
         _bekleyenGorseliGonder();
         _odak.requestFocus();
@@ -785,7 +793,10 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
       case 'yeniden':
         _terminalKapat();
         _tuslariBirak();
-        setState(() => _yeniden = o.metin);
+        setState(() {
+          _aktarimiSifirla();
+          _yeniden = o.metin;
+        });
       case 'kaydedildi':
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
@@ -1309,7 +1320,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                         child: Listener(
                           key: const Key('oturum_ekran'),
                           onPointerDown: (e) {
-                            if (_kolAcik) return;
+                            if (_kolAcik && _oyunKoluIzni) return;
                             if (k == null) return;
                             _zoomParmaklar[e.pointer] = e.localPosition;
                             if (_zoomParmaklar.length == 2) {
@@ -1329,7 +1340,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                             }
                           },
                           onPointerMove: (e) {
-                            if (_kolAcik) return;
+                            if (_kolAcik && _oyunKoluIzni) return;
                             if (!_zoomParmaklar.containsKey(e.pointer)) return;
                             _zoomParmaklar[e.pointer] = e.localPosition;
                             if (_zoomParmaklar.length == 2) {
@@ -1357,14 +1368,14 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                             }
                           },
                           onPointerUp: (e) {
-                            if (_kolAcik) return;
+                            if (_kolAcik && _oyunKoluIzni) return;
                             if (_kontrol) {
                               _gonder(_dokunma.birak(e.pointer, _ms));
                             }
                             _zoomBirak(e.pointer);
                           },
                           onPointerCancel: (e) {
-                            if (_kolAcik) return;
+                            if (_kolAcik && _oyunKoluIzni) return;
                             if (_kontrol) _gonder(_dokunma.iptal(e.pointer));
                             _zoomBirak(e.pointer);
                           },
@@ -1409,7 +1420,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                                       ),
                                     ),
                                   ),
-                                if (_kolAcik)
+                                if (_kolAcik && _oyunKoluIzni)
                                   Positioned.fill(
                                     child: OyunKoluKatmani(
                                       key: const Key(
@@ -1707,8 +1718,9 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
     // çok dar Windows pencerelerinde ikincil eylemler taşma menüsüne toplanır ki pencere düğmeleri kesilmesin.
     final genislik = MediaQuery.sizeOf(context).width;
     final pencere = PencereKontrol.etkin;
-    final dar = genislik < (pencere ? 1040 : 520);
-    final cokDar = pencere && genislik < 640;
+    final dar = genislik < (pencere ? 1100 : 520);
+    final cokDar = genislik < (pencere ? 760 : 480);
+    final kontrolGoster = genislik >= (pencere ? 400 : 340);
     final izinMetni = _kontrol ? 'Kontrol açık' : 'Yalnız izleme';
     final izinSimge = Icon(_kontrol ? Icons.mouse : Icons.visibility, size: 16);
     return Scaffold(
@@ -1725,17 +1737,24 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            if (_asama == _Asama.bagli && _p2)
-              Padding(
-                padding: const EdgeInsets.only(left: 8),
-                child: CamKatman.yuzen(
-                  bulaniksiz: true,
-                  key: const Key('oturum_p2'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
+            if (_asama == _Asama.bagli && _p2 && (!cokDar || genislik >= 480))
+              Flexible(
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: CamKatman.yuzen(
+                    bulaniksiz: true,
+                    key: const Key('oturum_p2'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    child: const Text(
+                      '🎮 P2',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12),
+                    ),
                   ),
-                  child: const Text('🎮 P2', style: TextStyle(fontSize: 12)),
                 ),
               ),
           ],
@@ -1761,15 +1780,16 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                 }
               },
               itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: 'terminal',
-                  enabled:
-                      _kontrol &&
-                      _yeniden == null &&
-                      !_terminalBekliyor &&
-                      !_terminalListeBekliyor,
-                  child: const Text('Terminal / Pencere'),
-                ),
+                if (pencere)
+                  PopupMenuItem(
+                    value: 'terminal',
+                    enabled:
+                        _kontrol &&
+                        _yeniden == null &&
+                        !_terminalBekliyor &&
+                        !_terminalListeBekliyor,
+                    child: const Text('Terminal / Pencere'),
+                  ),
                 if (_yeniden == null && !(widget.motor.dokunmatik && _kontrol))
                   const PopupMenuItem(
                     value: 'yenile',
@@ -1802,7 +1822,7 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
               onPressed: _gonderebilir ? _gorselSec : null,
               icon: const Icon(Icons.add_photo_alternate_outlined),
             ),
-          if (_asama == _Asama.bagli && !cokDar)
+          if (_asama == _Asama.bagli && (!cokDar || !pencere))
             IconButton(
               key: const Key('oturum_terminal'),
               tooltip: _terminalBekliyor || _terminalListeBekliyor
@@ -1832,7 +1852,9 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
               padding: const EdgeInsets.only(right: 2),
               child: Center(
                 child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: dar ? 72 : 220),
+                  constraints: BoxConstraints(
+                    maxWidth: (dar || genislik < 960) ? 72 : 220,
+                  ),
                   child: Text(
                     _yeniden!,
                     key: const Key('oturum_yeniden'),
@@ -1902,10 +1924,10 @@ class _OturumDurum extends State<OturumSayfasi> with WidgetsBindingObserver {
                       ),
               ),
             ),
-          if (_asama == _Asama.bagli)
+          if (_asama == _Asama.bagli && kontrolGoster)
             Padding(
               padding: const EdgeInsets.only(right: 8),
-              child: dar
+              child: (dar || genislik < 960)
                   ? Tooltip(
                       message: izinMetni,
                       child: CamKatman.yuzen(

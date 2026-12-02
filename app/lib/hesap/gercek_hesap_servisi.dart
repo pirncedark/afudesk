@@ -28,6 +28,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     this.izleyiciKes,
     required Stream<HostOlay> hostOlaylari,
     required this.platformGirisi,
+    this.platformIptal,
     required this.tarayiciAc,
     this.taniYaz = googleTaniYaz,
     this.kasa,
@@ -78,6 +79,9 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
         'afudesk/google',
       ).invokeMapMethod<String, dynamic>('giris', {'nonce': nonce, 'sessiz': sessiz}))!,
     ),
+    platformIptal: Platform.isAndroid
+        ? () => const MethodChannel('afudesk/google').invokeMethod<void>('iptal')
+        : null,
     tarayiciAc: (url) =>
         launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication),
   );
@@ -90,6 +94,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   /// başkasının (gelen) oturumu düşmesin. Verilmezse [kes] kullanılır.
   final Future<void> Function()? izleyiciKes;
   final Future<Map<String, dynamic>> Function(String nonce, {bool sessiz}) platformGirisi;
+  final Future<void> Function()? platformIptal;
   final Future<bool> Function(String) tarayiciAc;
   final Future<void> Function(GoogleHatasi) taniYaz;
   final OturumKasasi? kasa;
@@ -111,6 +116,8 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   Hesap? _hesap;
   Cihaz? _gelen, _giden;
   bool _mesgul = false, _yeniliyor = false, _geriYukleniyor = false;
+  bool _geriYukleEtkinlesti = false;
+  Future<void>? _geriYukleAdimi;
   int _etkinIslem = 0;
 
   @override
@@ -129,6 +136,28 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
 
   Future<dynamic> _cagir(String op, [String data = '']) async =>
       jsonDecode(await islem(op, data));
+
+  Future<dynamic> _geriYukleCagir(
+    String op, [
+    String data = '',
+    bool yetkili = false,
+  ]) {
+    final ucus = _cagir(op, data).then((v) {
+      if (yetkili) _geriYukleEtkinlesti = true;
+      return v;
+    });
+    late final Future<void> gozlem;
+    gozlem = ucus.then<void>(
+      (_) {
+        if (identical(_geriYukleAdimi, gozlem)) _geriYukleAdimi = null;
+      },
+      onError: (Object _) {
+        if (identical(_geriYukleAdimi, gozlem)) _geriYukleAdimi = null;
+      },
+    );
+    _geriYukleAdimi = gozlem;
+    return ucus;
+  }
 
   bool _gozlemci = false;
 
@@ -228,6 +257,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     }
     _mesgul = true;
     _geriYukleniyor = true;
+    _geriYukleEtkinlesti = false;
     final islem = ++_etkinIslem;
     final nesil = _oturumNesli;
     var etkinlesti = false, beklemede = false;
@@ -238,24 +268,60 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       _yayinla();
       Map identity;
       try {
-        identity = await _cagir('geriYukle', kayit) as Map;
+        identity = await _geriYukleCagir('geriYukle', kayit, true) as Map;
       } catch (err) {
         if ('$err'.contains('android_sessiz')) {
-          final start = await _cagir('baslat') as Map;
+          if (nesil != _oturumNesli || _kapali) return;
+          final start = await _geriYukleCagir('baslat') as Map;
           beklemede = true;
+          if (nesil != _oturumNesli || _kapali) {
+            if (_etkinIslem == islem) {
+              try {
+                await _cagir('iptal');
+              } catch (_) {}
+            }
+            return;
+          }
           final nonce = start['nonce'] as String;
           final data = jsonEncode(await platformGirisi(nonce, sessiz: true));
-          if (nesil != _oturumNesli || _kapali) return;
-          identity = await _cagir('tamamla', data) as Map;
+          if (nesil != _oturumNesli || _kapali) {
+            if (_etkinIslem == islem) {
+              try {
+                await _cagir('iptal');
+              } catch (_) {}
+            }
+            return;
+          }
+          identity = await _geriYukleCagir('tamamla', data, true) as Map;
         } else {
           rethrow;
         }
       }
       etkinlesti = true;
-      if (nesil != _oturumNesli || _kapali) return;
+      if (!_oturumGecerli(nesil)) {
+        if (_etkinIslem == islem) {
+          try {
+            await _cagir('duraklat');
+          } catch (_) {}
+        }
+        return;
+      }
       await _kimligiAl(identity, nesil);
     } catch (e) {
-      if (_kapali || nesil != _oturumNesli) return;
+      if (_kapali || nesil != _oturumNesli) {
+        if (_etkinIslem == islem) {
+          if (beklemede && !etkinlesti) {
+            try {
+              await _cagir('iptal');
+            } catch (_) {}
+          } else if (etkinlesti) {
+            try {
+              await _cagir('duraklat');
+            } catch (_) {}
+          }
+        }
+        return;
+      }
       // A failed silent sign-in must not leave the pending transaction locked.
       if (beklemede && !etkinlesti) {
         try {
@@ -279,6 +345,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     } finally {
       if (_etkinIslem == islem) {
         _geriYukleniyor = false;
+        _geriYukleEtkinlesti = false;
         _mesgul = false;
       }
     }
@@ -291,6 +358,9 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     _baglantiNesli++;
     _heartbeat?.cancel();
     _geriYukleme?.cancel();
+    try {
+      await platformIptal?.call();
+    } catch (_) {}
     try {
       await _cagir('duraklat');
     } finally {
@@ -311,6 +381,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   Future<void> girisYap() async {
     if (_hesap != null || (_mesgul && !_geriYukleniyor)) return;
     final kesilenGeriYukleme = _geriYukleniyor;
+    final bekleyenAdim = _geriYukleAdimi;
     if (kesilenGeriYukleme) {
       _oturumNesli++;
       _geriYukleniyor = false;
@@ -328,9 +399,20 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     try {
       if (kesilenGeriYukleme) {
         try {
-          await _cagir('iptal');
+          await platformIptal?.call();
+        } catch (_) {}
+        if (bekleyenAdim != null) {
+          try {
+            await bekleyenAdim;
+          } catch (_) {}
+        }
+        final temizlik = _geriYukleEtkinlesti ? 'duraklat' : 'iptal';
+        _geriYukleEtkinlesti = false;
+        try {
+          await _cagir(temizlik);
         } catch (_) {}
       }
+      if (nesil != _oturumNesli || _kapali) return;
       final start = await _cagir('baslat') as Map;
       String data = '';
       if (start['nonce'] is String) {

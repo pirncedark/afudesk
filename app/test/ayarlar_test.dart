@@ -2,6 +2,7 @@ import 'package:afudesk/guncelleme.dart';
 import 'package:afudesk/aktif_sayac.dart';
 import 'package:afudesk/main.dart';
 import 'package:afudesk/sayfalar/ayarlar.dart';
+import 'package:afudesk/sayfalar/baglanti_ver.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -200,4 +201,68 @@ void main() {
       hesap?.dispose();
     });
   }
+
+  testWidgets(
+    'gelen baglantilara hazir ol kapatilinca tek seferlik Baglanti ver cikisinda kapali kalir',
+    (t) async {
+      final motor = SahteMotor()..arkaPlanBaslat();
+      expect(motor.arkaPlanAcik, isTrue);
+
+      await t.pumpWidget(
+        MaterialApp(
+          home: AyarlarSayfasi(
+            servis: AyarlarGuncelleyici(),
+            motor: motor,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.scrollUntilVisible(find.byKey(const Key('ayarlar_gelismis')), 200);
+      await t.ensureVisible(find.byKey(const Key('ayarlar_gelismis')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('ayarlar_gelismis')));
+      await t.pumpAndSettle();
+      await t.scrollUntilVisible(
+        find.byKey(const Key('ayarlar_gelen_baglanti')),
+        200,
+      );
+      await t.ensureVisible(find.byKey(const Key('ayarlar_gelen_baglanti')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('ayarlar_gelen_baglanti')));
+      await t.pumpAndSettle();
+      expect(motor.arkaPlanAcik, isFalse);
+
+      // Tek seferlik "Bağlantı ver" ekranını açıp geri çık.
+      await t.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => Navigator.push(
+                  ctx,
+                  MaterialPageRoute(builder: (_) => BaglantiVerSayfasi(motor: motor)),
+                ),
+                child: const Text('Baglanti ver'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('Baglanti ver'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 350));
+      expect(motor.arkaPlanAcik, isFalse);
+
+      final oncekiDurdurSayisi =
+          motor.cagrilar.where((c) => c == 'arkaPlanDurdur').length;
+      await t.pageBack();
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(motor.arkaPlanAcik, isFalse);
+      expect(
+        motor.cagrilar.where((c) => c == 'arkaPlanDurdur').length,
+        greaterThan(oncekiDurdurSayisi),
+      );
+    },
+  );
 }

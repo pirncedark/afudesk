@@ -7,6 +7,7 @@ import 'package:afudesk/hesap/hesap_sayfasi.dart';
 import 'package:afudesk/hesap/hesap_servisi.dart';
 import 'package:afudesk/motor.dart';
 import 'package:afudesk/sayfalar/oturum.dart';
+import 'package:afudesk/sayfalar/ana.dart';
 import 'package:afudesk/sayfalar/terminal_modu.dart';
 import 'sahte_hesap_servisi.dart';
 import 'sahte_motor.dart';
@@ -116,21 +117,149 @@ void main() {
     tester,
   ) async {
     PencereKontrol.etkinMi = () => true;
-    for (final genislik in [683.0, 420.0]) {
+    for (final genislik in [320.0, 420.0, 433.0, 640.0, 683.0, 760.0]) {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(genislik, 600);
       addTearDown(tester.view.reset);
       final m = SahteMotor();
-      await tester.pumpWidget(MaterialApp(home: OturumSayfasi(motor: m)));
-      m.izleyici.add(IzleyiciOlay('kabul', kontrol: true, dosya: true, ad: 'Masaustu-PC'));
-      m.izleyici.add(IzleyiciOlay('istatistik', rttMs: 22, fps: 60));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: afuTema(),
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => Navigator.push(
+                  ctx,
+                  MaterialPageRoute(builder: (_) => OturumSayfasi(motor: m)),
+                ),
+                child: const Text('Ac'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Ac'));
       await tester.pump();
-      expect(tester.takeException(), isNull);
+      await tester.pump(const Duration(milliseconds: 350));
+      m.izleyici.add(
+        IzleyiciOlay(
+          'kabul',
+          kontrol: true,
+          dosya: true,
+          oyunKolu: true,
+          ad: 'Uzun-Masaustu-Bilgisayar-Adi',
+        ),
+      );
+      m.izleyici.add(
+        IzleyiciOlay('istatistik', rttMs: 120, fps: 60, metin: 'relay'),
+      );
+      m.izleyici.add(IzleyiciOlay('kol'));
+      await tester.pump();
+      expect(tester.takeException(), isNull, reason: 'Windows genislik=$genislik');
       final kapat = tester.getRect(find.byKey(const Key('pencere_kapat')));
-      expect(kapat.right, lessThanOrEqualTo(genislik + 0.5));
-      if (genislik < 640) {
+      expect(
+        kapat.right,
+        lessThanOrEqualTo(genislik + 0.5),
+        reason: 'Windows genislik=$genislik',
+      );
+      if (genislik < 760) {
         expect(find.byKey(const Key('oturum_daha_fazla')), findsOneWidget);
       }
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('Android dikey oturum ust cubugu 360-433 px araliginda tasmaz', (
+    tester,
+  ) async {
+    PencereKontrol.etkinMi = () => false;
+    for (final kontrol in [true, false]) {
+      for (final genislik in [360.0, 412.0, 420.0, 433.0]) {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(genislik, 800);
+        addTearDown(tester.view.reset);
+        final m = SahteMotor()..dokunmatik = true;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: afuTema(),
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: ElevatedButton(
+                  onPressed: () => Navigator.push(
+                    ctx,
+                    MaterialPageRoute(builder: (_) => OturumSayfasi(motor: m)),
+                  ),
+                  child: const Text('Ac'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Ac'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        m.izleyici.add(
+          IzleyiciOlay(
+            'kabul',
+            kontrol: kontrol,
+            dosya: true,
+            oyunKolu: true,
+            ad: 'Masaustu-PC',
+          ),
+        );
+        m.izleyici.add(
+          IzleyiciOlay('istatistik', rttMs: 95, fps: 60, metin: 'relay'),
+        );
+        m.izleyici.add(IzleyiciOlay('kol'));
+        await tester.pump();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Android kontrol=$kontrol genislik=$genislik',
+        );
+        final kes = tester.getRect(find.byKey(const Key('oturum_kes')));
+        expect(
+          kes.right,
+          lessThanOrEqualTo(genislik + 0.5),
+          reason: 'Android kontrol=$kontrol genislik=$genislik',
+        );
+        expect(find.byKey(const Key('oturum_terminal')), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 3));
+      }
+    }
+  });
+
+  testWidgets('Windows AnaSayfa geri dugmesiyle 420-683 px araliginda tasmaz', (
+    tester,
+  ) async {
+    PencereKontrol.etkinMi = () => true;
+    for (final genislik in [420.0, 433.0, 640.0, 683.0]) {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(genislik, 600);
+      addTearDown(tester.view.reset);
+      final m = SahteMotor();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: afuTema(),
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => Navigator.push(
+                  ctx,
+                  MaterialPageRoute(builder: (_) => AnaSayfa(motor: m)),
+                ),
+                child: const Text('Kodla'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Kodla'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'AnaSayfa genislik=$genislik');
+      final kapat = tester.getRect(find.byKey(const Key('pencere_kapat')));
+      expect(kapat.right, lessThanOrEqualTo(genislik + 0.5));
       await tester.pumpWidget(const SizedBox.shrink());
     }
   });

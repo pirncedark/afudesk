@@ -37,6 +37,7 @@ class SahteMotor implements Motor {
   final guvenilen = <KayitliCihaz>[];
   String _cihazAdi = 'TEST-PC';
   bool _arkaPlanAcik = false;
+  bool _arkaPlanTercihi = true;
 
   @override
   String cihazAdi() => _cihazAdi;
@@ -55,10 +56,11 @@ class SahteMotor implements Motor {
   }
 
   @override
-  bool get arkaPlanAcik => _arkaPlanAcik;
+  bool get arkaPlanAcik => _arkaPlanAcik && _arkaPlanTercihi;
 
   @override
   void arkaPlanBaslat() {
+    if (!_arkaPlanTercihi) return;
     _arkaPlanAcik = true;
     cagrilar.add('arkaPlan');
     _durumuIzle();
@@ -66,8 +68,20 @@ class SahteMotor implements Motor {
 
   @override
   Future<void> arkaPlanDurdur() async {
+    _arkaPlanTercihi = false;
     _arkaPlanAcik = false;
     cagrilar.add('arkaPlanDurdur');
+  }
+
+  @override
+  Future<void> gelenBaglantiAyarla(bool acik) async {
+    _arkaPlanTercihi = acik;
+    cagrilar.add('gelenBaglanti:$acik');
+    if (acik) {
+      arkaPlanBaslat();
+    } else {
+      await arkaPlanDurdur();
+    }
   }
 
   @override
@@ -146,6 +160,7 @@ class SahteMotor implements Motor {
     bool yeniKod = false,
   }) async* {
     _durumuIzle();
+    _arkaPlanAcik = true;
     sonHostParola = parola;
     sonHostUpnp = upnp;
     yeniKodIstendi = yeniKod;
@@ -173,7 +188,12 @@ class SahteMotor implements Motor {
   @override
   Future<void> hostKes() async => cagrilar.add('kes');
   @override
-  Future<void> hostDurdur() async => cagrilar.add('durdur');
+  Future<void> hostDurdur() async {
+    cagrilar.add('durdur');
+    if (!_arkaPlanTercihi) {
+      await arkaPlanDurdur();
+    }
+  }
 
   @override
   Stream<IzleyiciOlay> baglan({

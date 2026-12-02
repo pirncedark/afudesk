@@ -261,65 +261,98 @@ $launcherTarget = Join-Path $c.target 'AfuDeskLauncher.exe'
 $oldLauncher = $null
 $mutex = New-Object System.Threading.Mutex($false, (Kilit-Adi))
 try {
-  try { $gotLock = $mutex.WaitOne(120000) } catch [System.Threading.AbandonedMutexException] { $gotLock = $true }
-  if (-not $gotLock) { throw 'Guncelleme kilidi alinamadi' }
-  $source = Paket-Kaynagi
-  Wait-Process -Id $c.pid -Timeout 90 -ErrorAction SilentlyContinue
-  if (Get-Process -Id $c.pid -ErrorAction SilentlyContinue) { throw 'Uygulama kapanmadı' }
-  New-Item -ItemType Directory -Path $backup -Force | Out-Null
-  $files = Get-ChildItem -LiteralPath $source -Recurse -File
-  foreach ($f in $files) {
-    $relative = $f.FullName.Substring($source.Length + 1)
-    $target = Join-Path $c.target $relative
-    if (Test-Path -LiteralPath $target) {
-      $save = Join-Path $backup $relative
-      New-Item -ItemType Directory -Path (Split-Path $save) -Force | Out-Null
-      Copy-Item -LiteralPath $target -Destination $save
-    }
-  }
-  foreach ($f in $files) {
-    $relative = $f.FullName.Substring($source.Length + 1)
-    $target = Join-Path $c.target $relative
-    New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
-    if (-not (Test-Path -LiteralPath $target)) { $created.Add($target) }
-    if ((Test-Path -LiteralPath $target) -and ($relative -ieq 'AfuDeskLauncher.exe')) {
-      $oldLauncher = $target + '.old'
-      if (Test-Path -LiteralPath $oldLauncher) { Remove-Item -LiteralPath $oldLauncher -Force -ErrorAction SilentlyContinue }
-      if (Test-Path -LiteralPath $oldLauncher) { $oldLauncher = "$target.old.$([guid]::NewGuid().ToString('N'))" }
-      Move-Item -LiteralPath $target -Destination $oldLauncher -Force
-      $launcherMoved = $true
-      $created.Add($target)
-    }
-    Copy-Item -LiteralPath $f.FullName -Destination $target -Force
-  }
-  $updated = $true
-} catch {
-  $installFailed = $true
-  foreach ($target in $created) {
-    if (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue }
-  }
-  if ($launcherMoved -and $oldLauncher -and (Test-Path -LiteralPath $oldLauncher -PathType Leaf) -and -not (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) {
-    Move-Item -LiteralPath $oldLauncher -Destination $launcherTarget -Force -ErrorAction SilentlyContinue
-  }
-  if (Test-Path -LiteralPath $backup) {
+  $files = $null
+  try {
+    try { $gotLock = $mutex.WaitOne(120000) } catch [System.Threading.AbandonedMutexException] { $gotLock = $true }
+    if (-not $gotLock) { throw 'Guncelleme kilidi alinamadi' }
+    $source = Paket-Kaynagi
+    Wait-Process -Id $c.pid -Timeout 90 -ErrorAction SilentlyContinue
+    if (Get-Process -Id $c.pid -ErrorAction SilentlyContinue) { throw 'Uygulama kapanmadı' }
     $pending = Join-Path $c.target '.afu-restore'
-    foreach ($b in (Get-ChildItem -LiteralPath $backup -Recurse -File)) {
-      $rel = $b.FullName.Substring($backup.Length + 1)
-      if ($launcherMoved -and ($rel -ieq 'AfuDeskLauncher.exe') -and (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) { continue }
-      $restored = $false
-      for ($i = 0; $i -lt 5 -and -not $restored; $i++) {
-        try {
-          Copy-Item -LiteralPath $b.FullName -Destination (Join-Path $c.target $rel) -Force -ErrorAction Stop
-          $restored = $true
-        } catch { Start-Sleep -Milliseconds 300 }
+    if (Test-Path -LiteralPath $pending) {
+      foreach ($p in (Get-ChildItem -LiteralPath $pending -Recurse -File)) {
+        $rel = $p.FullName.Substring($pending.Length + 1)
+        $dst = Join-Path $c.target $rel
+        New-Item -ItemType Directory -Path (Split-Path $dst) -Force | Out-Null
+        if (($rel -ieq 'AfuDeskLauncher.exe') -and (Test-Path -LiteralPath $dst -PathType Leaf)) {
+          $tmpOld = $dst + '.old'
+          if (Test-Path -LiteralPath $tmpOld) { $tmpOld = "$dst.old.$([guid]::NewGuid().ToString('N'))" }
+          Move-Item -LiteralPath $dst -Destination $tmpOld -Force
+        }
+        Copy-Item -LiteralPath $p.FullName -Destination $dst -Force -ErrorAction Stop
+        Remove-Item -LiteralPath $p.FullName -Force -ErrorAction SilentlyContinue
       }
-      if (-not $restored) {
-        $restoreFailed = $true
-        try {
-          $keep = Join-Path $pending $rel
-          New-Item -ItemType Directory -Path (Split-Path $keep) -Force | Out-Null
-          Copy-Item -LiteralPath $b.FullName -Destination $keep -Force -ErrorAction Stop
-        } catch { }
+      Remove-Item -LiteralPath $pending -Recurse -Force -ErrorAction SilentlyContinue
+      if (Test-Path -LiteralPath $pending) { throw 'Onceki guncellemenin geri yuklenmesi tamamlanamadi' }
+    }
+    if (Test-Path -LiteralPath (Join-Path $c.target '.afu-restore-v2')) { throw 'Onceki guncellemenin geri yuklenmesi bekleniyor' }
+    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
+    New-Item -ItemType Directory -Path $backup -Force | Out-Null
+    $files = Get-ChildItem -LiteralPath $source -Recurse -File
+    foreach ($f in $files) {
+      $relative = $f.FullName.Substring($source.Length + 1)
+      $top = ($relative -split '[\\/]')[0]
+      if (($top -ieq '.afu-restore') -or ($top -ieq '.afu-restore-v2')) { throw 'Paket geri yukleme dizinini iceriyor' }
+      $target = Join-Path $c.target $relative
+      if (Test-Path -LiteralPath $target) {
+        $save = Join-Path $backup $relative
+        New-Item -ItemType Directory -Path (Split-Path $save) -Force | Out-Null
+        Copy-Item -LiteralPath $target -Destination $save -Force -ErrorAction Stop
+      }
+    }
+  } catch {
+    $installFailed = $true
+    if (Test-Path -LiteralPath $backup) {
+      Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+  if (-not $installFailed) {
+    try {
+      foreach ($f in $files) {
+        $relative = $f.FullName.Substring($source.Length + 1)
+        $target = Join-Path $c.target $relative
+        New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
+        if (-not (Test-Path -LiteralPath $target)) { $created.Add($target) }
+        if ((Test-Path -LiteralPath $target) -and ($relative -ieq 'AfuDeskLauncher.exe')) {
+          $oldLauncher = $target + '.old'
+          if (Test-Path -LiteralPath $oldLauncher) { Remove-Item -LiteralPath $oldLauncher -Force -ErrorAction SilentlyContinue }
+          if (Test-Path -LiteralPath $oldLauncher) { $oldLauncher = "$target.old.$([guid]::NewGuid().ToString('N'))" }
+          Move-Item -LiteralPath $target -Destination $oldLauncher -Force
+          $launcherMoved = $true
+          $created.Add($target)
+        }
+        Copy-Item -LiteralPath $f.FullName -Destination $target -Force -ErrorAction Stop
+      }
+      $updated = $true
+    } catch {
+      $installFailed = $true
+      foreach ($target in $created) {
+        if (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue }
+      }
+      if ($launcherMoved -and $oldLauncher -and (Test-Path -LiteralPath $oldLauncher -PathType Leaf) -and -not (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) {
+        Move-Item -LiteralPath $oldLauncher -Destination $launcherTarget -Force -ErrorAction SilentlyContinue
+      }
+      if (Test-Path -LiteralPath $backup) {
+        $pending = Join-Path $c.target '.afu-restore'
+        foreach ($b in (Get-ChildItem -LiteralPath $backup -Recurse -File)) {
+          $rel = $b.FullName.Substring($backup.Length + 1)
+          if ($launcherMoved -and ($rel -ieq 'AfuDeskLauncher.exe') -and (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) { continue }
+          $restored = $false
+          for ($i = 0; $i -lt 5 -and -not $restored; $i++) {
+            try {
+              Copy-Item -LiteralPath $b.FullName -Destination (Join-Path $c.target $rel) -Force -ErrorAction Stop
+              $restored = $true
+            } catch { Start-Sleep -Milliseconds 300 }
+          }
+          if (-not $restored) {
+            $restoreFailed = $true
+            try {
+              $keep = Join-Path $pending $rel
+              New-Item -ItemType Directory -Path (Split-Path $keep) -Force | Out-Null
+              Copy-Item -LiteralPath $b.FullName -Destination $keep -Force -ErrorAction Stop
+            } catch { }
+          }
+        }
       }
     }
   }

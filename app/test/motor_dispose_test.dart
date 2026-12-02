@@ -17,4 +17,25 @@ void main() {
     expect(kapandi, isTrue);
     await abonelik.cancel();
   });
+
+  test('RustMotor gelenBaglantiHazir kapali kaydini yukleyince arka plani acmaz', () async {
+    final depo = <String, String>{};
+    final ilk = RustMotor(
+      ayarOku: (k) async => depo[k],
+      ayarYaz: (k, v) async => depo[k] = v,
+    );
+    await ilk.gelenBaglantiAyarla(false);
+    expect(depo['gelenBaglantiHazir'], 'false');
+    expect(ilk.arkaPlanAcik, isFalse);
+    await ilk.dispose();
+
+    final ikinci = RustMotor(
+      ayarOku: (k) async => depo[k],
+      ayarYaz: (k, v) async => depo[k] = v,
+    );
+    await ikinci.cihazAdiYukle();
+    ikinci.arkaPlanBaslat();
+    expect(ikinci.arkaPlanAcik, isFalse);
+    await ikinci.dispose();
+  });
 }

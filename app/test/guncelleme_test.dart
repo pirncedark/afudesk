@@ -249,6 +249,67 @@ void main() {
     );
     expect(windowsKurulum, contains(r'if (-not $restoreFailed)'));
   });
+  test(
+    'Windows kurucu yedekleme hatasinda kurulum dizinine dokunmaz',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('afudesk_backup_fail_');
+      RandomAccessFile? kilitli;
+      try {
+        final target = Directory('${tmp.path}\\target')..createSync();
+        final work = Directory('${tmp.path}\\work')..createSync();
+        final stage = Directory('${work.path}\\stage')..createSync();
+        await File('${target.path}\\afudesk.exe').writeAsString('SAGLAM_EXE');
+        await File('${target.path}\\z_kopru.dll').writeAsString('SAGLAM_DLL');
+        await File('${stage.path}\\afudesk.exe').writeAsString('YENI_EXE');
+        await File('${stage.path}\\z_kopru.dll').writeAsString('YENI_DLL');
+        await File('${work.path}\\config.json').writeAsString(
+          jsonEncode({
+            'zip': '${work.path}\\paket.zip',
+            'target': target.path,
+            'exe': '${target.path}\\afudesk.exe',
+            'pid': 999999,
+          }),
+        );
+        // İkinci dosyanın yedeğe okunmasını engelle: ilk dosya yedeğe yazılmışken
+        // yedekleme döngüsü hata fırlatır; hedef dizine hiç dokunulmamalı.
+        kilitli = await File(
+          '${target.path}\\z_kopru.dll',
+        ).open(mode: FileMode.append);
+        await kilitli.lock(FileLock.blockingExclusive);
+        final govde = windowsKurulum.substring(
+          0,
+          windowsKurulum.indexOf(r'if ($installFailed)'),
+        );
+        final ps1 = File('${work.path}\\kur_parca.ps1');
+        await ps1.writeAsString(
+          '\ufeff$govde\nif (-not \$installFailed -or \$updated) { exit 2 }\nexit 0\n',
+        );
+        final r = await Process.run('powershell.exe', [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          ps1.path,
+        ]);
+        await kilitli.unlock();
+        await kilitli.close();
+        kilitli = null;
+        expect(r.exitCode, 0, reason: '${r.stdout}\n${r.stderr}');
+        expect(await File('${target.path}\\afudesk.exe').readAsString(), 'SAGLAM_EXE');
+        expect(await File('${target.path}\\z_kopru.dll').readAsString(), 'SAGLAM_DLL');
+        expect(Directory('${work.path}\\backup').existsSync(), isFalse);
+        expect(Directory('${target.path}\\.afu-restore').existsSync(), isFalse);
+      } finally {
+        try {
+          await kilitli?.unlock();
+          await kilitli?.close();
+        } catch (_) {}
+        await tmp.delete(recursive: true);
+      }
+    },
+    skip: !Platform.isWindows,
+  );
   test('Prepare gizli pencere argumanlarini kullanir', () {
     expect(windowsPrepareArgumanlari('kur.ps1'), [
       '-NoProfile',

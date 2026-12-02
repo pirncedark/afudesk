@@ -1,4 +1,4 @@
-import 'dart:typed_data';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:afudesk/motor.dart';
@@ -7,6 +7,7 @@ import 'package:afudesk/sayfalar/oturum.dart';
 import 'package:afudesk/sayfalar/terminal_modu.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'sahte_motor.dart';
@@ -403,6 +404,122 @@ void main() {
     expect(m.oyunKoluDurumlari.last, const OyunKoluDurumu());
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tut2.cancel();
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Google akis-ici yeniden baglanmada dosya aktarimi sifirlanir', (
+    t,
+  ) async {
+    final m = SahteMotor()..secilecekDosya = '/tmp/rapor.pdf';
+    await t.pumpWidget(MaterialApp(home: OturumSayfasi(motor: m)));
+    m.izleyici.add(IzleyiciOlay('kabul', kontrol: true, dosya: true));
+    await t.pump();
+    await t.tap(find.byKey(const Key('oturum_dosya_gonder')));
+    await t.pump();
+    expect(find.byKey(const Key('oturum_dosya_ilerleme')), findsOneWidget);
+
+    // Akış kapanmadan 'yeniden' ve yeni 'kabul' gelir (Google otomatik yeniden bağlanma).
+    m.izleyici.add(IzleyiciOlay('yeniden', metin: 'Yeniden bağlanılıyor…'));
+    await t.pump();
+    expect(find.byKey(const Key('oturum_dosya_ilerleme')), findsNothing);
+
+    m.izleyici.add(IzleyiciOlay('kabul', kontrol: true, dosya: true));
+    await t.pump();
+    expect(
+      t.widget<OutlinedButton>(find.byKey(const Key('oturum_dosya_gonder'))).onPressed,
+      isNotNull,
+    );
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('yeniden kabulde oyun kolu izni kalkarsa katman kapanir ve dokunma calisir', (
+    t,
+  ) async {
+    final m = SahteMotor()..dokunmatik = true;
+    await t.pumpWidget(MaterialApp(home: OturumSayfasi(motor: m)));
+    m.izleyici.add(IzleyiciOlay('kabul', kontrol: true, oyunKolu: true));
+    await _kareBekle(t, m);
+
+    await t.tap(find.byKey(const Key('oturum_oyun_kolu')));
+    await t.pump();
+    expect(find.byKey(const Key('dokunmatik_oyun_kolu_katmani')), findsOneWidget);
+
+    // Karşı taraf yeni kabulde oyun kolu iznini kapattı.
+    m.izleyici.add(IzleyiciOlay('yeniden', metin: 'Yeniden bağlanılıyor…'));
+    await t.pump();
+    m.izleyici.add(IzleyiciOlay('kabul', kontrol: true, oyunKolu: false));
+    await t.pump();
+
+    expect(find.byKey(const Key('dokunmatik_oyun_kolu_katmani')), findsNothing);
+    expect(
+      t.widget<FilledButton>(find.byKey(const Key('oturum_oyun_kolu'))).onPressed,
+      isNull,
+    );
+    m.girdiler.clear();
+    await t.tapAt(t.getRect(find.byKey(const Key('oturum_ekran'))).center);
+    await t.pump();
+    expect(m.girdiler.where((g) => g.tur == 'fare'), isNotEmpty);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('pano gorseli reddedilince veya yeniden baglanmada gecici PNG temizlenir', (
+    t,
+  ) async {
+    Uint8List? panoVerisi;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('afudesk/pano'), (c) async {
+          if (c.method == 'gorselAl') return panoVerisi;
+          return null;
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('afudesk/pano'), null);
+    });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (c) async {
+          if (c.method == 'Clipboard.getData') return <String, dynamic>{'text': ''};
+          return null;
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    final m = SahteMotor()..dokunmatik = true;
+    await t.pumpWidget(MaterialApp(home: OturumSayfasi(motor: m)));
+    m.izleyici.add(IzleyiciOlay('kabul', kontrol: true, dosya: true));
+    await t.pump();
+    await t.tap(find.byKey(const Key('oturum_terminal')));
+    m.izleyici.add(IzleyiciOlay('terminal_liste', metin: '[]'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 350));
+    await t.tap(find.text('Yeni terminal aç'));
+    await t.pump();
+    m.izleyici.add(IzleyiciOlay('terminal_durum', metin: 'acik'));
+    await t.pump();
+
+    await t.ensureVisible(find.byKey(const Key('terminal_gorsel_yapistir')));
+    await t.pump();
+    panoVerisi = null;
+    await t.tap(find.byKey(const Key('terminal_gorsel_yapistir')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 100));
+    expect(m.gonderilenDosyalar, isEmpty);
+
+    panoVerisi = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10]);
+    await t.tap(find.byKey(const Key('terminal_gorsel_yapistir')));
+    await t.pump();
+    for (var i = 0; i < 40 && m.gonderilenDosyalar.isEmpty; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump();
+    }
+    expect(m.gonderilenDosyalar, hasLength(1));
+    final geciciYol = m.gonderilenDosyalar.single;
+    expect(File(geciciYol).existsSync(), isTrue);
+
+    m.izleyici.add(IzleyiciOlay('yeniden', metin: 'Yeniden bağlanılıyor…'));
+    await t.pump();
+    expect(File(geciciYol).existsSync(), isFalse);
     await t.pumpWidget(const SizedBox.shrink());
   });
 }
