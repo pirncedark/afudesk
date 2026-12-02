@@ -9,7 +9,10 @@ use afudesk_core::{
 };
 use anyhow::{anyhow, ensure, Context, Result};
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex, Once};
+use std::{
+    future::Future,
+    sync::{Arc, Mutex, Once},
+};
 
 // Only fixed diagnostic messages are persisted. Panic payloads can contain
 // request URLs or credentials, so unknown payloads must never be copied.
@@ -68,6 +71,67 @@ enum Bekleyen {
 }
 // Keep the audience allowlist with the transaction until remote access starts.
 static BEKLEYEN: Mutex<Option<(Bekleyen, Vec<String>)>> = Mutex::new(None);
+struct AktifMasaustu {
+    id: u64,
+    iptal_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    iptal_edildi: Arc<std::sync::atomic::AtomicBool>,
+}
+static MASAUSTU_SIRA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static AKTIF_MASAUSTU: Mutex<Option<AktifMasaustu>> = Mutex::new(None);
+
+struct MasaustuBeklemeKoruma {
+    id: u64,
+}
+impl Drop for MasaustuBeklemeKoruma {
+    fn drop(&mut self) {
+        let mut kilit = AKTIF_MASAUSTU.lock().unwrap_or_else(|e| e.into_inner());
+        if kilit.as_ref().is_some_and(|a| a.id == self.id) {
+            kilit.take();
+        }
+    }
+}
+
+fn bekleyen_temizle() {
+    BEKLEYEN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(mut aktif) = AKTIF_MASAUSTU.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        aktif
+            .iptal_edildi
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(tx) = aktif.iptal_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+fn bekleyen_var_mi() -> bool {
+    BEKLEYEN.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        || AKTIF_MASAUSTU
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+}
+
+async fn iptalle_bekle<F, T>(
+    fut: F,
+    iptal_rx: tokio::sync::oneshot::Receiver<()>,
+    iptal_edildi: &std::sync::atomic::AtomicBool,
+) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
+    let mut fut = std::pin::pin!(fut);
+    let mut iptal_rx = std::pin::pin!(iptal_rx);
+    std::future::poll_fn(|cx| {
+        if iptal_edildi.load(std::sync::atomic::Ordering::SeqCst) {
+            return std::task::Poll::Ready(Err(anyhow!("G9")));
+        }
+        match iptal_rx.as_mut().poll(cx) {
+            std::task::Poll::Ready(_) => std::task::Poll::Ready(Err(anyhow!("G9"))),
+            std::task::Poll::Pending => fut.as_mut().poll(cx),
+        }
+    })
+    .await
+}
 static HESAP: Mutex<Option<Arc<Erisim>>> = Mutex::new(None);
 // Plaintext lives only in memory and the encrypted native session boundary.
 // Deliberately no Debug implementation for this DTO.
@@ -423,7 +487,7 @@ pub async fn google_islem(islem: String, veri: String) -> Result<String> {
 /// account, pending sign-in and watcher left behind by the previous engine.
 pub(super) fn onceki_motor_durumunu_temizle() {
     MOTOR_NESLI.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    BEKLEYEN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    bekleyen_temizle();
     let g = HESAP.lock().unwrap_or_else(|e| e.into_inner()).take();
     KALICI.lock().unwrap_or_else(|e| e.into_inner()).take();
     BEKLEYEN_KAYIT.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -435,7 +499,7 @@ pub(super) fn onceki_motor_durumunu_temizle() {
 }
 
 async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
-    let _islem = ISLEM.lock().await;
+    let mut islem_kilidi = Some(ISLEM.lock().await);
     let nesil = MOTOR_NESLI.load(std::sync::atomic::Ordering::SeqCst);
     match islem {
         "geriYukle" => {
@@ -461,7 +525,7 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
         "duraklat" | "devral" => {
             // A renewal in flight must not complete after the pause and
             // re-open access.
-            BEKLEYEN.lock().unwrap().take();
+            bekleyen_temizle();
             son_yayin_erisim_temizle();
             let g = HESAP.lock().unwrap().take();
             if let Some(g) = &g {
@@ -488,7 +552,7 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
         }
         "baslat" => {
             ensure!(HESAP.lock().unwrap().is_none(), "already signed in");
-            ensure!(BEKLEYEN.lock().unwrap().is_none(), "sign-in pending");
+            ensure!(!bekleyen_var_mi(), "sign-in pending");
             // Dart defines are not Rust compiler environment variables. Accept
             // the desktop ID explicitly from the trusted Flutter application.
             let ayarlar: Value = if veri.is_empty() {
@@ -533,7 +597,7 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
             }
         }
         "androidYenile" => {
-            ensure!(BEKLEYEN.lock().unwrap().is_none(), "sign-in pending");
+            ensure!(!bekleyen_var_mi(), "sign-in pending");
             ensure!(HESAP.lock().unwrap().is_some(), "signed out");
             let k = KALICI
                 .lock()
@@ -548,7 +612,7 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
             Ok(json!({"nonce":nonce}))
         }
         "iptal" => {
-            BEKLEYEN.lock().unwrap().take();
+            bekleyen_temizle();
             Ok(json!({}))
         }
         "tamamla" => {
@@ -559,9 +623,48 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
                 .ok_or_else(|| anyhow!("no transaction"))?;
             let kalici;
             let mut yenilenme_kimligi: Option<(String, String)> = None;
+            let mut _masaustu_koruma = None;
             let (id, access) = match pending {
                 Bekleyen::Masaustu(g, secret) => {
-                    let token = g.kod_bekle().await?.oturum(Some(&secret)).await?;
+                    let id = MASAUSTU_SIRA.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let (iptal_tx, iptal_rx) = tokio::sync::oneshot::channel();
+                    let iptal_edildi = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    {
+                        let mut aktif = AKTIF_MASAUSTU.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(mut onceki) = aktif.take() {
+                            onceki
+                                .iptal_edildi
+                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                            if let Some(tx) = onceki.iptal_tx.take() {
+                                let _ = tx.send(());
+                            }
+                        }
+                        *aktif = Some(AktifMasaustu {
+                            id,
+                            iptal_tx: Some(iptal_tx),
+                            iptal_edildi: iptal_edildi.clone(),
+                        });
+                    }
+                    _masaustu_koruma = Some(MasaustuBeklemeKoruma { id });
+                    // Release ISLEM before waiting up to 300s on the loopback socket so
+                    // iptal/duraklat/cikis and other Google operations do not block.
+                    drop(islem_kilidi.take());
+                    let token = iptalle_bekle(
+                        async {
+                            let kod = g.kod_bekle().await?;
+                            Ok(kod.oturum(Some(&secret)).await?)
+                        },
+                        iptal_rx,
+                        &iptal_edildi,
+                    )
+                    .await?;
+                    islem_kilidi = Some(ISLEM.lock().await);
+                    motor_gecerli(nesil)?;
+                    ensure!(
+                        !iptal_edildi.load(std::sync::atomic::Ordering::SeqCst),
+                        "G9"
+                    );
+                    ensure!(HESAP.lock().unwrap().is_none(), "already signed in");
                     if let Some(refresh) = token.refresh_token {
                         kalici = Some(KaliciOturum {
                             client_id: token.client_id,
@@ -627,6 +730,7 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
                     (id.to_owned(), access)
                 }
             };
+            let _islem_tut = islem_kilidi;
             let mut k = cihaz()?;
             adresleri_yenile(&mut k);
             let yenilendi = yenilenme_kimligi.is_some();
@@ -715,7 +819,7 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
             son_yayin_erisim_temizle();
             BEKLEYEN_KAYIT.lock().unwrap().take();
             KALICI.lock().unwrap().take();
-            BEKLEYEN.lock().unwrap().take();
+            bekleyen_temizle();
             let g = HESAP.lock().unwrap().take();
             afudesk::host_kes();
             afudesk::izleyici_kapat();
@@ -751,6 +855,7 @@ mod tests {
     #[tokio::test]
     async fn duraklat_bekleyen_girisi_temizler() {
         let _seri = TEST_SERI.lock().await;
+        let _iz_seri = afudesk::IZLEYICI_TEST_KILIT.lock().await;
         sahte_bekleyen();
         islem_yap("duraklat", "").await.unwrap();
         assert!(BEKLEYEN.lock().unwrap().is_none());
@@ -759,6 +864,7 @@ mod tests {
     #[tokio::test]
     async fn onceki_motor_durumu_iki_kez_temizlenebilir() {
         let _seri = TEST_SERI.lock().await;
+        let _iz_seri = afudesk::IZLEYICI_TEST_KILIT.lock().await;
         sahte_bekleyen();
         onceki_motor_durumunu_temizle();
         assert!(BEKLEYEN.lock().unwrap().is_none());
@@ -865,6 +971,7 @@ mod tests {
     #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn masaustu_sir_yoksa_tarayicidan_once_g2_doner() {
+        let _seri = TEST_SERI.lock().await;
         if option_env!("AFUDESK_GOOGLE_DESKTOP_CLIENT_SECRET").is_some_and(|s| !s.trim().is_empty())
         {
             return;
@@ -910,6 +1017,7 @@ mod tests {
 
     #[tokio::test]
     async fn bilinmeyen_hata_yalniz_guvenli_kod_dondurur() {
+        let _seri = TEST_SERI.lock().await;
         let e = google_islem("secret-operation".into(), "secret-token".into())
             .await
             .unwrap_err()
@@ -1199,6 +1307,7 @@ mod tests {
     #[tokio::test]
     async fn bulgu_3_motor_temizligi_tokio_icinde_panik_atmaz_ve_eski_nesli_gecersiz_kilar() {
         let _seri = TEST_SERI.lock().await;
+        let _iz_seri = afudesk::IZLEYICI_TEST_KILIT.lock().await;
         let nesil = MOTOR_NESLI.load(std::sync::atomic::Ordering::SeqCst);
         onceki_motor_durumunu_temizle();
         assert!(motor_gecerli(nesil).is_err());
@@ -1240,5 +1349,125 @@ mod tests {
         android.relaylar.clear();
         cihaz_durumu_guncelle(&mut android, Some((vec![], vec![])), false, 400);
         assert!(android.erisim);
+    }
+    #[cfg(not(target_os = "android"))]
+    async fn sahte_masaustu_bekleyen() -> u16 {
+        let g = MasaustuGiris::baslat("id.apps.googleusercontent.com", "h", "v")
+            .await
+            .unwrap();
+        let url = g.url().to_owned();
+        let port_str: String = url
+            .split("127.0.0.1%3A")
+            .nth(1)
+            .unwrap()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        let port: u16 = port_str.parse().unwrap();
+        *BEKLEYEN.lock().unwrap() = Some((Bekleyen::Masaustu(g, "secret".into()), vec![]));
+        port
+    }
+
+    #[cfg(not(target_os = "android"))]
+    async fn aktif_masaustu_bekle() {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if BEKLEYEN.lock().unwrap().is_none() && AKTIF_MASAUSTU.lock().unwrap().is_some()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("tamamla dinlemeye gecmedi");
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[tokio::test]
+    async fn tur11_bulgu1_kod_beklerken_iptal_ve_diger_islemler_kilitlenmez() {
+        let _seri = TEST_SERI.lock().await;
+        bekleyen_temizle();
+        let port = sahte_masaustu_bekleyen().await;
+        let tamamla = tokio::spawn(async { islem_yap("tamamla", "").await });
+        aktif_masaustu_bekle().await;
+
+        let liste = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            islem_yap("liste", ""),
+        )
+        .await
+        .expect("liste ISLEM kilidinde takilmamali");
+        assert!(liste.is_err());
+
+        let baslat = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            islem_yap("baslat", ""),
+        )
+        .await
+        .expect("baslat ISLEM kilidinde takilmamali");
+        assert_eq!(baslat.unwrap_err().to_string(), "sign-in pending");
+
+        let etkin = tokio::time::timeout(std::time::Duration::from_secs(2), etkin_hesap())
+            .await
+            .expect("etkin_hesap ISLEM kilidinde takilmamali");
+        assert!(etkin.is_err());
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            islem_yap("iptal", ""),
+        )
+        .await
+        .expect("iptal ISLEM kilidinde takilmamali")
+        .unwrap();
+
+        let sonuc = tokio::time::timeout(std::time::Duration::from_secs(2), tamamla)
+            .await
+            .expect("iptal sonrasinda kod_bekle hemen donmeli")
+            .unwrap();
+        assert!(sonuc.is_err());
+        assert!(!bekleyen_var_mi());
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[tokio::test]
+    async fn tur11_bulgu1_duraklat_cikis_ve_motor_temizligi_kod_beklemeyi_keser() {
+        let _seri = TEST_SERI.lock().await;
+        let _iz_seri = afudesk::IZLEYICI_TEST_KILIT.lock().await;
+        for aksiyon in ["duraklat", "cikis", "motor"] {
+            bekleyen_temizle();
+            let port = sahte_masaustu_bekleyen().await;
+            let tamamla = tokio::spawn(async { islem_yap("tamamla", "").await });
+            aktif_masaustu_bekle().await;
+
+            if aksiyon == "motor" {
+                onceki_motor_durumunu_temizle();
+            } else {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    islem_yap(aksiyon, ""),
+                )
+                .await
+                .expect("temizleme islemi takilmamali")
+                .unwrap();
+            }
+
+            let sonuc = tokio::time::timeout(std::time::Duration::from_secs(2), tamamla)
+                .await
+                .expect("temizleme sonrasinda tamamla hemen donmeli")
+                .unwrap();
+            assert!(sonuc.is_err(), "{aksiyon}");
+            assert!(!bekleyen_var_mi(), "{aksiyon}");
+            assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn tur11_bulgu1_iptal_bayragi_hazir_gelecekte_bile_iptali_oncelikler() {
+        let (_tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let bayrak = std::sync::atomic::AtomicBool::new(true);
+        let sonuc = iptalle_bekle(async { Ok::<_, anyhow::Error>(42) }, rx, &bayrak).await;
+        assert!(sonuc.is_err());
     }
 }

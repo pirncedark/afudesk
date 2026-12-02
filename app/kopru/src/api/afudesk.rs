@@ -40,7 +40,74 @@ struct EtkinHost {
 static HOST: Mutex<Option<EtkinHost>> = Mutex::new(None);
 /// Her `host_baslat` veya `host_durdur` çağrısında artar; iptal edilen başlatma HOST'a yazılmaz.
 static HOST_NESLI: AtomicU64 = AtomicU64::new(0);
-static IZLEYICI: Mutex<Option<Arc<izleyici::Izleyici>>> = Mutex::new(None);
+struct EtkinIzleyici {
+    iz: Arc<izleyici::Izleyici>,
+    nesil: u64,
+}
+static IZLEYICI: Mutex<Option<EtkinIzleyici>> = Mutex::new(None);
+/// Her `izleyici_*baglan` veya `izleyici_kapat` çağrısında artar; iptal edilen veya
+/// eski kalan bağlantının `IZLEYICI`'yi ezmesini ve oturum sızdırmasını önler.
+static IZLEYICI_NESLI: AtomicU64 = AtomicU64::new(0);
+struct IzleyiciDurum {
+    tx: tokio::sync::watch::Sender<u64>,
+    _rx: tokio::sync::watch::Receiver<u64>,
+}
+static IZLEYICI_DURUM: LazyLock<IzleyiciDurum> = LazyLock::new(|| {
+    let (tx, _rx) = tokio::sync::watch::channel(0);
+    IzleyiciDurum { tx, _rx }
+});
+#[cfg(test)]
+pub(super) static IZLEYICI_TEST_KILIT: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
+
+fn izleyici_nesli_artir() -> u64 {
+    let nesil = IZLEYICI_NESLI.fetch_add(1, Ordering::SeqCst) + 1;
+    IZLEYICI_DURUM.tx.send_if_modified(|v| {
+        let guncel = IZLEYICI_NESLI.load(Ordering::SeqCst);
+        if *v != guncel {
+            *v = guncel;
+            true
+        } else {
+            false
+        }
+    });
+    nesil
+}
+
+fn izleyici_nesli_gecerli(nesil: u64) -> bool {
+    IZLEYICI_NESLI.load(Ordering::SeqCst) == nesil
+}
+
+fn izleyici_mevcut_kapat() {
+    // Kilidi kapat()'tan önce bırak: kapat() içinde bir hata olsa bile
+    // IZLEYICI zehirlenmesin ve sonraki bağlantılar açılabilsin.
+    let eski = izleyici_kilidi().take();
+    if let Some(e) = eski {
+        e.iz.kapat();
+    }
+}
+
+fn izleyici_nesil_temizle(nesil: u64) {
+    let mut kilit = izleyici_kilidi();
+    if kilit.as_ref().is_some_and(|e| e.nesil == nesil) {
+        if let Some(e) = kilit.take() {
+            drop(kilit);
+            e.iz.kapat();
+        }
+    }
+}
+
+fn izleyici_hazirla() -> u64 {
+    let nesil = izleyici_nesli_artir();
+    izleyici_mevcut_kapat();
+    IZLEYICI_KOL_IZNI.store(false, Ordering::SeqCst);
+    IZLEYICI_KOL_SIRASI.store(0, Ordering::SeqCst);
+    nesil
+}
+
+fn mevcut_izleyici() -> Option<Arc<izleyici::Izleyici>> {
+    izleyici_kilidi().as_ref().map(|e| Arc::clone(&e.iz))
+}
 /// Dart son kareyi çizdi mi? (en-yeni-kazanır geri basıncı)
 static KARE_SERBEST: AtomicBool = AtomicBool::new(true);
 static SON_KARE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -88,19 +155,20 @@ pub(super) fn host_adresleri() -> Option<(Vec<String>, Vec<String>)> {
 }
 
 pub fn izleyici_google_baglan(kimlik: String, ad: String, olaylar: StreamSink<IzleyiciOlayi>) {
-    izleyici_kapat();
-    IZLEYICI_KOL_IZNI.store(false, Ordering::SeqCst);
-    let sonuc = rt().block_on(async {
+    izleyici_baglan_gorevi(izleyici_olay_gonderici(olaylar), move |nesil| async move {
         let g = super::google::etkin_hesap().await?;
+        if !izleyici_nesli_gecerli(nesil) {
+            anyhow::bail!("Bağlantı kapatıldı.");
+        }
         let v = veri().ok_or_else(|| anyhow::anyhow!("Cihaz kaydedilemedi, yeniden dene."))?;
         #[cfg(not(target_os = "android"))]
-        let pano = afudesk_core::pano::ArboardPano::new().ok()
+        let pano = afudesk_core::pano::ArboardPano::new()
+            .ok()
             .map(|p| Box::new(p) as Box<dyn afudesk_core::pano::Pano>);
         #[cfg(target_os = "android")]
         let pano = None;
         izleyici::google_baglan(&g, &kimlik, &v, &ad, pano).await
     });
-    izleyici_pompala(sonuc, olaylar);
 }
 
 /// Kayıtlı/güvenilen cihaz (listede yalnız ad ve son görülme gösterilir).
@@ -522,195 +590,266 @@ pub fn izleyici_baglan(
     ad: String,
     olaylar: StreamSink<IzleyiciOlayi>,
 ) {
-    izleyici_kapat();
-    IZLEYICI_KOL_IZNI.store(false, Ordering::SeqCst);
-    IZLEYICI_KOL_SIRASI.store(0, Ordering::SeqCst);
-    // Masaüstünde izleyici panosu arboard; Android'de yok (gelen metni Dart panoya yazar).
-    #[cfg(not(target_os = "android"))]
-    let pano = afudesk_core::pano::ArboardPano::new()
-        .ok()
-        .map(|p| Box::new(p) as Box<dyn afudesk_core::pano::Pano>);
-    #[cfg(target_os = "android")]
-    let pano: Option<Box<dyn afudesk_core::pano::Pano>> = None;
-    let v = veri();
-    let sonuc = rt().block_on(izleyici::baglan_ayarli(
-        &kod,
-        &parola,
-        &ad,
-        pano,
-        v.as_deref(),
-    ));
-    izleyici_pompala(sonuc, olaylar);
+    izleyici_baglan_gorevi(izleyici_olay_gonderici(olaylar), move |_| async move {
+        // Masaüstünde izleyici panosu arboard; Android'de yok (gelen metni Dart panoya yazar).
+        #[cfg(not(target_os = "android"))]
+        let pano = afudesk_core::pano::ArboardPano::new()
+            .ok()
+            .map(|p| Box::new(p) as Box<dyn afudesk_core::pano::Pano>);
+        #[cfg(target_os = "android")]
+        let pano: Option<Box<dyn afudesk_core::pano::Pano>> = None;
+        let v = veri();
+        izleyici::baglan_ayarli(&kod, &parola, &ad, pano, v.as_deref()).await
+    });
 }
 
 /// Kayıtlı bilgisayara kod ve parola olmadan bağlan (karşı taraf yine onay verir).
 pub fn izleyici_kayitli_baglan(kimlik: String, ad: String, olaylar: StreamSink<IzleyiciOlayi>) {
-    izleyici_kapat();
-    IZLEYICI_KOL_IZNI.store(false, Ordering::SeqCst);
-    IZLEYICI_KOL_SIRASI.store(0, Ordering::SeqCst);
-    let Some(v) = veri() else {
-        let _ = olaylar.add(IzleyiciOlayi {
-            tur: "hata".into(),
-            metin: "Kayıtlı cihazlar okunamadı.".into(),
-            ..Default::default()
-        });
-        return;
-    };
-    #[cfg(not(target_os = "android"))]
-    let pano = afudesk_core::pano::ArboardPano::new()
-        .ok()
-        .map(|p| Box::new(p) as Box<dyn afudesk_core::pano::Pano>);
-    #[cfg(target_os = "android")]
-    let pano: Option<Box<dyn afudesk_core::pano::Pano>> = None;
-    let sonuc = rt().block_on(izleyici::kayitli_baglan(&kimlik, &v, &ad, pano));
-    izleyici_pompala(sonuc, olaylar);
+    izleyici_baglan_gorevi(izleyici_olay_gonderici(olaylar), move |_| async move {
+        let v = veri().ok_or_else(|| anyhow::anyhow!("Kayıtlı cihazlar okunamadı."))?;
+        #[cfg(not(target_os = "android"))]
+        let pano = afudesk_core::pano::ArboardPano::new()
+            .ok()
+            .map(|p| Box::new(p) as Box<dyn afudesk_core::pano::Pano>);
+        #[cfg(target_os = "android")]
+        let pano: Option<Box<dyn afudesk_core::pano::Pano>> = None;
+        izleyici::kayitli_baglan(&kimlik, &v, &ad, pano).await
+    });
 }
 
-fn izleyici_pompala(sonuc: anyhow::Result<izleyici::Izleyici>, olaylar: StreamSink<IzleyiciOlayi>) {
+fn izleyici_olay_gonderici(
+    olaylar: StreamSink<IzleyiciOlayi>,
+) -> Arc<dyn Fn(IzleyiciOlayi) -> bool + Send + Sync> {
+    Arc::new(move |o| olaylar.add(o).is_ok())
+}
+
+async fn izleyici_baglan_bekle<F>(nesil: u64, fut: F) -> Option<anyhow::Result<izleyici::Izleyici>>
+where
+    F: Future<Output = anyhow::Result<izleyici::Izleyici>>,
+{
+    let mut izle = IZLEYICI_DURUM.tx.subscribe();
+    let mut fut = std::pin::pin!(fut);
+    let mut degisti = std::pin::pin!(izle.wait_for(|&n| n != nesil));
+    std::future::poll_fn(|cx| {
+        if !izleyici_nesli_gecerli(nesil) {
+            return std::task::Poll::Ready(None);
+        }
+        if let std::task::Poll::Ready(res) = degisti.as_mut().poll(cx) {
+            if res.is_ok() || !izleyici_nesli_gecerli(nesil) {
+                return std::task::Poll::Ready(None);
+            }
+        }
+        fut.as_mut().poll(cx).map(Some)
+    })
+    .await
+}
+
+fn izleyici_baglan_gorevi<F, Fut>(
+    olay_gonder: Arc<dyn Fn(IzleyiciOlayi) -> bool + Send + Sync>,
+    baglan_fn: F,
+) where
+    F: FnOnce(u64) -> Fut,
+    Fut: Future<Output = anyhow::Result<izleyici::Izleyici>>,
+{
+    let nesil = izleyici_hazirla();
+    let Some(sonuc) = rt().block_on(izleyici_baglan_bekle(nesil, baglan_fn(nesil))) else {
+        return;
+    };
+    izleyici_pompala(nesil, sonuc, olay_gonder);
+}
+
+fn izleyici_dto(o: IzleyiciOlay) -> Option<IzleyiciOlayi> {
+    let dto = match o {
+        IzleyiciOlay::OnayBekleniyor { karsi_ad } => IzleyiciOlayi {
+            tur: "bekliyor".into(),
+            ad: karsi_ad,
+            ..Default::default()
+        },
+        IzleyiciOlay::Kabul {
+            izinler,
+            genislik,
+            yukseklik,
+        } => {
+            IZLEYICI_KOL_IZNI.store(izinler.oyun_kolu, Ordering::SeqCst);
+            IzleyiciOlayi {
+                tur: "kabul".into(),
+                kontrol: izinler.kontrol,
+                pano: izinler.pano,
+                dosya: izinler.dosya,
+                oyun_kolu: izinler.oyun_kolu,
+                genislik,
+                yukseklik,
+                ..Default::default()
+            }
+        }
+        IzleyiciOlay::Kare {
+            genislik,
+            yukseklik,
+            rgba,
+        } => {
+            let simdi = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let onceki_ms = SON_KARE_MS.load(Ordering::Relaxed);
+            let zaman_asimi = simdi.saturating_sub(onceki_ms) > 500;
+            // Dart önceki kareyi çizmediyse bunu atla; sıradaki daha yeni olacak.
+            // 500ms aşılmışsa (arka plan/donma) kilit otomatik sıfırlanır.
+            if !KARE_SERBEST.swap(false, Ordering::SeqCst) && !zaman_asimi {
+                return None;
+            }
+            SON_KARE_MS.store(simdi, Ordering::Relaxed);
+            IzleyiciOlayi {
+                tur: "kare".into(),
+                genislik,
+                yukseklik,
+                rgba,
+                ..Default::default()
+            }
+        }
+        // metin: kullanılan yol ("doğrudan" | "relay").
+        IzleyiciOlay::Istatistik {
+            rtt_ms,
+            fps,
+            gecikme_ms,
+            yol,
+        } => IzleyiciOlayi {
+            tur: "istatistik".into(),
+            rtt_ms,
+            fps,
+            gecikme_ms,
+            metin: yol,
+            ..Default::default()
+        },
+        IzleyiciOlay::YenidenBaglaniyor { deneme } => IzleyiciOlayi {
+            tur: "yeniden".into(),
+            metin: format!("Bağlantı koptu, yeniden bağlanılıyor… ({deneme})"),
+            ..Default::default()
+        },
+        IzleyiciOlay::Kaydedildi { ad } => IzleyiciOlayi {
+            tur: "kaydedildi".into(),
+            ad,
+            ..Default::default()
+        },
+        IzleyiciOlay::Koptu { sebep } => IzleyiciOlayi {
+            tur: "koptu".into(),
+            metin: sebep,
+            ..Default::default()
+        },
+        IzleyiciOlay::Pano(metin) => IzleyiciOlayi {
+            tur: "pano".into(),
+            metin,
+            ..Default::default()
+        },
+        IzleyiciOlay::TerminalListesi(pencereler) => IzleyiciOlayi {
+            tur: "terminal_liste".into(),
+            metin: serde_json::to_string(&pencereler).unwrap_or_else(|_| "[]".into()),
+            ..Default::default()
+        },
+        IzleyiciOlay::TerminalDurum { acik, hata } => IzleyiciOlayi {
+            tur: if acik && hata.is_some() {
+                "terminal_uyari"
+            } else {
+                "terminal_durum"
+            }
+            .into(),
+            metin: hata.unwrap_or_else(|| if acik { "acik" } else { "kapali" }.into()),
+            ..Default::default()
+        },
+        IzleyiciOlay::Dosya {
+            ad,
+            gonderilen,
+            toplam,
+            bitti,
+            hata,
+        } => IzleyiciOlayi {
+            tur: "dosya".into(),
+            ad,
+            gonderilen,
+            toplam,
+            bitti,
+            metin: hata,
+            ..Default::default()
+        },
+        IzleyiciOlay::KolAlgilandi => IzleyiciOlayi {
+            tur: "kol".into(),
+            ..Default::default()
+        },
+        IzleyiciOlay::Titresim { slot, buyuk, kucuk } => IzleyiciOlayi {
+            tur: "titresim".into(),
+            slot,
+            buyuk,
+            kucuk,
+            ..Default::default()
+        },
+        IzleyiciOlay::KanitYenile => IzleyiciOlayi {
+            tur: "kanit_yenile".into(),
+            ..Default::default()
+        },
+    };
+    Some(dto)
+}
+
+fn izleyici_pompala(
+    nesil: u64,
+    sonuc: anyhow::Result<izleyici::Izleyici>,
+    olay_gonder: Arc<dyn Fn(IzleyiciOlayi) -> bool + Send + Sync>,
+) {
     let mut iz = match sonuc {
         Ok(i) => i,
         Err(e) => {
-            let _ = olaylar.add(IzleyiciOlayi {
-                tur: "hata".into(),
-                metin: e.to_string(),
-                ..Default::default()
-            });
+            if izleyici_nesli_gecerli(nesil) {
+                let _ = olay_gonder(IzleyiciOlayi {
+                    tur: "hata".into(),
+                    metin: e.to_string(),
+                    ..Default::default()
+                });
+            }
             return;
         }
     };
     let mut alici = std::mem::replace(&mut iz.olaylar, tokio::sync::mpsc::channel(1).1);
     let iz = Arc::new(iz);
-    *izleyici_kilidi() = Some(iz);
-    KARE_SERBEST.store(true, Ordering::SeqCst);
+    {
+        let mut kilit = izleyici_kilidi();
+        if !izleyici_nesli_gecerli(nesil) {
+            drop(kilit);
+            iz.kapat();
+            return;
+        }
+        if let Some(eski) = kilit.take() {
+            drop(kilit);
+            eski.iz.kapat();
+            kilit = izleyici_kilidi();
+            if !izleyici_nesli_gecerli(nesil) {
+                drop(kilit);
+                iz.kapat();
+                return;
+            }
+        }
+        *kilit = Some(EtkinIzleyici { iz, nesil });
+        KARE_SERBEST.store(true, Ordering::SeqCst);
+    }
     rt().spawn(async move {
         while let Some(o) = alici.recv().await {
-            let dto = match o {
-                IzleyiciOlay::OnayBekleniyor { karsi_ad } => IzleyiciOlayi {
-                    tur: "bekliyor".into(),
-                    ad: karsi_ad,
-                    ..Default::default()
-                },
-                IzleyiciOlay::Kabul {
-                    izinler,
-                    genislik,
-                    yukseklik,
-                } => {
-                    IZLEYICI_KOL_IZNI.store(izinler.oyun_kolu, Ordering::SeqCst);
-                    IzleyiciOlayi {
-                        tur: "kabul".into(),
-                        kontrol: izinler.kontrol,
-                        pano: izinler.pano,
-                        dosya: izinler.dosya,
-                        oyun_kolu: izinler.oyun_kolu,
-                        genislik,
-                        yukseklik,
-                        ..Default::default()
-                    }
-                }
-                IzleyiciOlay::Kare {
-                    genislik,
-                    yukseklik,
-                    rgba,
-                } => {
-                    let simdi = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
-                    let onceki_ms = SON_KARE_MS.load(Ordering::Relaxed);
-                    let zaman_asimi = simdi.saturating_sub(onceki_ms) > 500;
-                    // Dart önceki kareyi çizmediyse bunu atla; sıradaki daha yeni olacak.
-                    // 500ms aşılmışsa (arka plan/donma) kilit otomatik sıfırlanır.
-                    if !KARE_SERBEST.swap(false, Ordering::SeqCst) && !zaman_asimi {
-                        continue;
-                    }
-                    SON_KARE_MS.store(simdi, Ordering::Relaxed);
-                    IzleyiciOlayi {
-                        tur: "kare".into(),
-                        genislik,
-                        yukseklik,
-                        rgba,
-                        ..Default::default()
-                    }
-                }
-                // metin: kullanılan yol ("doğrudan" | "relay").
-                IzleyiciOlay::Istatistik {
-                    rtt_ms,
-                    fps,
-                    gecikme_ms,
-                    yol,
-                } => IzleyiciOlayi {
-                    tur: "istatistik".into(),
-                    rtt_ms,
-                    fps,
-                    gecikme_ms,
-                    metin: yol,
-                    ..Default::default()
-                },
-                IzleyiciOlay::YenidenBaglaniyor { deneme } => IzleyiciOlayi {
-                    tur: "yeniden".into(),
-                    metin: format!("Bağlantı koptu, yeniden bağlanılıyor… ({deneme})"),
-                    ..Default::default()
-                },
-                IzleyiciOlay::Kaydedildi { ad } => IzleyiciOlayi {
-                    tur: "kaydedildi".into(),
-                    ad,
-                    ..Default::default()
-                },
-                IzleyiciOlay::Koptu { sebep } => IzleyiciOlayi {
-                    tur: "koptu".into(),
-                    metin: sebep,
-                    ..Default::default()
-                },
-                IzleyiciOlay::Pano(metin) => IzleyiciOlayi {
-                    tur: "pano".into(),
-                    metin,
-                    ..Default::default()
-                },
-                IzleyiciOlay::TerminalListesi(pencereler) => IzleyiciOlayi {
-                    tur: "terminal_liste".into(),
-                    metin: serde_json::to_string(&pencereler).unwrap_or_else(|_| "[]".into()),
-                    ..Default::default()
-                },
-                IzleyiciOlay::TerminalDurum { acik, hata } => IzleyiciOlayi {
-                    tur: if acik && hata.is_some() { "terminal_uyari" } else { "terminal_durum" }.into(),
-                    metin: hata.unwrap_or_else(|| if acik { "acik" } else { "kapali" }.into()),
-                    ..Default::default()
-                },
-                IzleyiciOlay::Dosya {
-                    ad,
-                    gonderilen,
-                    toplam,
-                    bitti,
-                    hata,
-                } => IzleyiciOlayi {
-                    tur: "dosya".into(),
-                    ad,
-                    gonderilen,
-                    toplam,
-                    bitti,
-                    metin: hata,
-                    ..Default::default()
-                },
-                IzleyiciOlay::KolAlgilandi => IzleyiciOlayi {
-                    tur: "kol".into(),
-                    ..Default::default()
-                },
-                IzleyiciOlay::Titresim { slot, buyuk, kucuk } => IzleyiciOlayi {
-                    tur: "titresim".into(),
-                    slot,
-                    buyuk,
-                    kucuk,
-                    ..Default::default()
-                },
-                IzleyiciOlay::KanitYenile => IzleyiciOlayi {
-                    tur: "kanit_yenile".into(),
-                    ..Default::default()
-                },
+            if !izleyici_nesli_gecerli(nesil) {
+                break;
+            }
+            let koptu = matches!(o, IzleyiciOlay::Koptu { .. });
+            if koptu {
+                izleyici_nesil_temizle(nesil);
+            }
+            let Some(dto) = izleyici_dto(o) else {
+                continue;
             };
-            if olaylar.add(dto).is_err() {
+            if !olay_gonder(dto) {
+                break;
+            }
+            if koptu {
                 break;
             }
         }
+        izleyici_nesil_temizle(nesil);
     });
 }
 
@@ -724,7 +863,7 @@ pub fn kare_cizildi() {
 #[flutter_rust_bridge::frb(sync)]
 pub fn izleyici_canlandir() {
     KARE_SERBEST.store(true, Ordering::SeqCst);
-    if let Some(iz) = izleyici_kilidi().as_ref() {
+    if let Some(iz) = mevcut_izleyici() {
         if iz.kapali_mi() {
             iz.yeniden_baglan();
         }
@@ -735,7 +874,7 @@ pub fn izleyici_canlandir() {
 #[flutter_rust_bridge::frb(sync)]
 pub fn izleyici_yeniden_baglan() {
     KARE_SERBEST.store(true, Ordering::SeqCst);
-    if let Some(iz) = izleyici_kilidi().as_ref() {
+    if let Some(iz) = mevcut_izleyici() {
         iz.yeniden_baglan();
     }
 }
@@ -743,29 +882,23 @@ pub fn izleyici_yeniden_baglan() {
 /// Bağlı host telefon mikrofonunu kabul edebilir mi?
 #[flutter_rust_bridge::frb(sync)]
 pub fn izleyici_ses_destegi() -> bool {
-    izleyici_kilidi()
-        .as_ref()
-        .is_some_and(|iz| iz.ses_destegi())
+    mevcut_izleyici().is_some_and(|iz| iz.ses_destegi())
 }
 
 /// Windows hostta telefon mikrofonu sürücüsü eksik mi?
 #[flutter_rust_bridge::frb(sync)]
 pub fn izleyici_ses_surucu_yok() -> bool {
-    izleyici_kilidi()
-        .as_ref()
-        .is_some_and(|iz| iz.ses_surucu_yok())
+    mevcut_izleyici().is_some_and(|iz| iz.ses_surucu_yok())
 }
 
 /// Whether the connected PC predates phone microphone support.
 #[flutter_rust_bridge::frb(sync)]
 pub fn izleyici_ses_host_eski() -> bool {
-    izleyici_kilidi()
-        .as_ref()
-        .is_some_and(|iz| afudesk_core::izleyici_ses_host_eski(iz))
+    mevcut_izleyici().is_some_and(|iz| afudesk_core::izleyici_ses_host_eski(&iz))
 }
 
 pub fn izleyici_girdi(g: GirdiOlayi) {
-    let Some(iz) = izleyici_kilidi().clone() else {
+    let Some(iz) = mevcut_izleyici() else {
         return;
     };
     if let Some(komut) = terminal_komutu(&g) {
@@ -1168,6 +1301,231 @@ mod terminal_testleri {
             .collect();
         assert_eq!(sira, (0..20).collect::<Vec<_>>());
     }
+
+    fn sahte_yerel_host_ac() -> (host::Host, String, String) {
+        let mut h = sahte_host_kur(HostAyar {
+            ad: "TestHost".into(),
+            upnp: false,
+            parola: String::new(),
+            yalniz_yerel: true,
+            dosya_klasoru: None,
+            veri_klasoru: None,
+            kod_acik: true,
+        })
+        .unwrap();
+        let hazir = rt()
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), h.olaylar.recv()).await
+            })
+            .unwrap()
+            .unwrap();
+        match hazir {
+            HostOlay::Hazir { kod, parola, .. } => (h, kod, parola),
+            other => panic!("Hazir bekleniyordu: {other:?}"),
+        }
+    }
+
+    fn hostta_kabul_ve_koptu_bekle(h: &mut host::Host) {
+        let istek = rt()
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), h.olaylar.recv()).await
+            })
+            .unwrap()
+            .unwrap();
+        assert!(matches!(istek, HostOlay::Istek { .. }), "{istek:?}");
+        let tx = h.komut_gonderici();
+        let sonuc = rt().block_on(async {
+            let _ = tx
+                .send(HostKomut::Kabul(Izinler {
+                    kontrol: false,
+                    pano: false,
+                    dosya: false,
+                    oyun_kolu: false,
+                }))
+                .await;
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    match h.olaylar.recv().await {
+                        Some(HostOlay::Koptu { .. }) => break true,
+                        Some(_) => continue,
+                        None => break false,
+                    }
+                }
+            })
+            .await
+        });
+        assert!(sonuc.unwrap(), "Kapanan izleyici host tarafinda Koptu uretmeli");
+    }
+
+    #[test]
+    fn tur11_bulgu2_izleyici_kapat_bekleyen_baglantiyi_keser_ve_gec_sonucu_kapatir() {
+        let _seri = IZLEYICI_TEST_KILIT.blocking_lock();
+        let _host_seri = HOST_TEST_KILIT.lock().unwrap_or_else(|e| e.into_inner());
+        izleyici_kapat();
+        // 1) block_on icindeki bekleyen baglanti izleyici_kapat ile aninda duser.
+        let (basladi_tx, basladi_rx) = std::sync::mpsc::channel();
+        let (olay_tx, olay_rx) = std::sync::mpsc::channel();
+        let (bitti_tx, bitti_rx) = std::sync::mpsc::channel();
+        let isci = std::thread::spawn(move || {
+            izleyici_baglan_gorevi(
+                Arc::new(move |o| olay_tx.send(o).is_ok()),
+                move |_| async move {
+                    let _ = basladi_tx.send(());
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    anyhow::bail!("zaman asimi")
+                },
+            );
+            let _ = bitti_tx.send(());
+        });
+        basladi_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        izleyici_kapat();
+        bitti_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("izleyici_kapat bekleyen baglantiyi hemen dusurmeli");
+        isci.join().unwrap();
+        assert!(mevcut_izleyici().is_none());
+        assert!(olay_rx.try_recv().is_err());
+
+        // 2) Yaris sinirinda tamamlanan eski baglanti sonucu hemen kapatilir.
+        let (mut h, kod, parola) = sahte_yerel_host_ac();
+        let eski_nesil = izleyici_hazirla();
+        let iz = rt()
+            .block_on(izleyici::baglan(&kod, &parola, "GecIzleyici"))
+            .unwrap();
+        izleyici_kapat();
+
+        let (gec_tx, gec_rx) = std::sync::mpsc::channel();
+        izleyici_pompala(eski_nesil, Ok(iz), Arc::new(move |o| gec_tx.send(o).is_ok()));
+        assert!(mevcut_izleyici().is_none());
+        assert!(gec_rx.try_recv().is_err());
+        hostta_kabul_ve_koptu_bekle(&mut h);
+        h.durdur();
+    }
+
+    #[test]
+    fn tur11_bulgu2_hizli_yeni_baglanti_eski_gec_sonuca_ezilmez() {
+        let _seri = IZLEYICI_TEST_KILIT.blocking_lock();
+        let _host_seri = HOST_TEST_KILIT.lock().unwrap_or_else(|e| e.into_inner());
+        izleyici_kapat();
+        let (mut h1, kod1, parola1) = sahte_yerel_host_ac();
+        let (mut h2, kod2, parola2) = sahte_yerel_host_ac();
+
+        let nesil1 = izleyici_hazirla();
+        let iz1 = rt()
+            .block_on(izleyici::baglan(&kod1, &parola1, "IlkIzleyici"))
+            .unwrap();
+
+        let (o2_tx, _o2_rx) = std::sync::mpsc::channel();
+        izleyici_baglan_gorevi(
+            Arc::new(move |o| o2_tx.send(o).is_ok()),
+            move |_| async move { izleyici::baglan(&kod2, &parola2, "IkinciIzleyici").await },
+        );
+        let aktif_iz2 = mevcut_izleyici().expect("Ikinci izleyici aktif olmali");
+        assert!(!aktif_iz2.kapali_mi());
+
+        let (o1_tx, o1_rx) = std::sync::mpsc::channel();
+        izleyici_pompala(nesil1, Ok(iz1), Arc::new(move |o| o1_tx.send(o).is_ok()));
+
+        assert!(o1_rx.try_recv().is_err());
+        let hala_aktif = mevcut_izleyici().expect("Ikinci izleyici korunmali");
+        assert!(Arc::ptr_eq(&aktif_iz2, &hala_aktif));
+        assert!(!hala_aktif.kapali_mi());
+        hostta_kabul_ve_koptu_bekle(&mut h1);
+
+        izleyici_kapat();
+        h1.durdur();
+        h2.durdur();
+    }
+
+    #[test]
+    fn tur11_bulgu2_sink_ve_koptu_sonrasi_izleyici_temizlenir_eski_pompa_yeniyi_silmez() {
+        let _seri = IZLEYICI_TEST_KILIT.blocking_lock();
+        let _host_seri = HOST_TEST_KILIT.lock().unwrap_or_else(|e| e.into_inner());
+        izleyici_kapat();
+        let (mut h1, kod1, parola1) = sahte_yerel_host_ac();
+        let (mut h2, kod2, parola2) = sahte_yerel_host_ac();
+        let (mut h3, kod3, parola3) = sahte_yerel_host_ac();
+        let (mut h4, kod4, parola4) = sahte_yerel_host_ac();
+
+        // 1) Sink kapaninca (olay_gonder == false) izleyici temizlenir ve kapatilir.
+        let nesil1 = izleyici_hazirla();
+        let mut iz1 = rt()
+            .block_on(izleyici::baglan(&kod1, &parola1, "SinkKapali"))
+            .unwrap();
+        let (tx1, rx1) = tokio::sync::mpsc::channel(4);
+        iz1.olaylar = rx1;
+        izleyici_pompala(nesil1, Ok(iz1), Arc::new(|_| false));
+        let ref1 = mevcut_izleyici().expect("iz1 yerlesmis olmali");
+        tx1.blocking_send(IzleyiciOlay::OnayBekleniyor {
+            karsi_ad: "Host".into(),
+        })
+        .unwrap();
+        rt().block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    if mevcut_izleyici().is_none() && ref1.kapali_mi() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+        })
+        .expect("Sink kapaninca izleyici temizlenip kapatilmali");
+
+        // 2) Koptu olayinda olay iletilir, izleyici temizlenir ve kapatilir.
+        let nesil2 = izleyici_hazirla();
+        let mut iz2 = rt()
+            .block_on(izleyici::baglan(&kod2, &parola2, "KoptuIz"))
+            .unwrap();
+        let (tx2, rx2) = tokio::sync::mpsc::channel(4);
+        iz2.olaylar = rx2;
+        let (o2_tx, o2_rx) = std::sync::mpsc::channel();
+        izleyici_pompala(nesil2, Ok(iz2), Arc::new(move |o| o2_tx.send(o).is_ok()));
+        let ref2 = mevcut_izleyici().unwrap();
+        tx2.blocking_send(IzleyiciOlay::Koptu {
+            sebep: "bitti".into(),
+        })
+        .unwrap();
+        let olay = o2_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(olay.tur, "koptu");
+        assert!(mevcut_izleyici().is_none());
+        assert!(ref2.kapali_mi());
+
+        // 3) Yeni oturum varken eski pompanin cikisi yeni izleyiciyi silmez.
+        let nesil3 = izleyici_hazirla();
+        let mut iz3 = rt()
+            .block_on(izleyici::baglan(&kod3, &parola3, "EskiPompa"))
+            .unwrap();
+        let (tx3, rx3) = tokio::sync::mpsc::channel(4);
+        iz3.olaylar = rx3;
+        let (o3_tx, _o3_rx) = std::sync::mpsc::channel();
+        izleyici_pompala(nesil3, Ok(iz3), Arc::new(move |o| o3_tx.send(o).is_ok()));
+        let ref3 = mevcut_izleyici().unwrap();
+
+        let (o4_tx, _o4_rx) = std::sync::mpsc::channel();
+        izleyici_baglan_gorevi(
+            Arc::new(move |o| o4_tx.send(o).is_ok()),
+            move |_| async move { izleyici::baglan(&kod4, &parola4, "YeniIz").await },
+        );
+        assert!(ref3.kapali_mi());
+        let ref4 = mevcut_izleyici().unwrap();
+        drop(tx3);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let hala_aktif = mevcut_izleyici().expect("Eski pompa yeni izleyiciyi silmemeli");
+        assert!(Arc::ptr_eq(&ref4, &hala_aktif));
+        assert!(!hala_aktif.kapali_mi());
+
+        izleyici_kapat();
+        h1.durdur();
+        h2.durdur();
+        h3.durdur();
+        h4.durdur();
+    }
 }
 
 /// Dart'tan gelen oyun kolu durumunu mevcut datagram yoluna verir; sıra numarasını Rust atar.
@@ -1184,7 +1542,7 @@ pub fn izleyici_kol(
     if !IZLEYICI_KOL_IZNI.load(Ordering::SeqCst) {
         return;
     }
-    let Some(iz) = izleyici_kilidi().clone() else {
+    let Some(iz) = mevcut_izleyici() else {
         return;
     };
     let sira = IZLEYICI_KOL_SIRASI.fetch_add(1, Ordering::SeqCst);
@@ -1206,7 +1564,7 @@ pub fn izleyici_kol(
 
 /// Dosyayı karşı tarafa gönderir; ilerleme/sonuç izleyici akışına `tur = "dosya"` olarak gelir.
 pub fn izleyici_dosya_gonder(yol: String) {
-    let Some(iz) = izleyici_kilidi().clone() else {
+    let Some(iz) = mevcut_izleyici() else {
         return;
     };
     let _g = rt().enter();
@@ -1215,16 +1573,12 @@ pub fn izleyici_dosya_gonder(yol: String) {
 }
 
 pub fn izleyici_kapat() {
-    // Kilidi kapat()'tan önce bırak: kapat() içinde bir hata olsa bile
-    // IZLEYICI zehirlenmesin ve sonraki bağlantılar açılabilsin.
-    let iz = izleyici_kilidi().take();
-    if let Some(iz) = iz {
-        iz.kapat();
-    }
+    izleyici_nesli_artir();
+    izleyici_mevcut_kapat();
 }
 
 /// Zehirlenmiş kilit bir önceki hatanın izidir; içeriği yine de geçerlidir.
-fn izleyici_kilidi() -> std::sync::MutexGuard<'static, Option<Arc<izleyici::Izleyici>>> {
+fn izleyici_kilidi() -> std::sync::MutexGuard<'static, Option<EtkinIzleyici>> {
     IZLEYICI.lock().unwrap_or_else(|e| e.into_inner())
 }
 
