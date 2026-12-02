@@ -36,3 +36,4 @@
 2026-12-02 · AfuDesk 10. tur Rust bulguları (KANIT_SOR tel uyumu, üstel geri çekilme/deneme sınırı, Devam penceresi MerhabaGoogle kilidi, std::net::TcpListener loopback) düzeltildi · feature/game-mode (lib 220+32 uctan_uca, entegrasyon 22/22, kopru cargo check ok)
 2026-12-02 · AfuDesk 11. tur Dart bulguları (1-2) düzeltildi (cikisYap/girisYap yerel temizlik+cikis siralamasi, BaglantiVerSayfasi durdu olayi, motor durdu korumasi) · feature/game-mode (flutter analyze 0, 9 test dosyası geçti)
 2026-12-02 · AfuDesk 11. tur Rust/köprü bulguları (ISLEM kilidi dışı OAuth kod_bekle+iptal, IZLEYICI_NESLI ve akış çıkışı temizliği) düzeltildi · feature/game-mode (kopru 48/48, rust entegrasyon 22/22, android cargo check ok)
+2026-12-02 · AfuDesk 12. tur Dart/Android bulguları (1-4) düzeltildi. Çıkışta kasa sırası, host durunca cihaz listesinin güncellenmesi, Android çıkışını yeniden deneme ve klavye yön tuşları. Flutter 89/89, analyze temiz, Kotlin derlendi.

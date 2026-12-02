@@ -52,6 +52,8 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
         _hostDurumuYenile();
       } else if (o.tur == 'durdu') {
         _hostHazir = false;
+        _gelen = null;
+        _yayinla();
         _hostDurumuYenile();
       }
     });
@@ -135,6 +137,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   final _akis = StreamController<List<Cihaz>>.broadcast();
   Timer? _heartbeat;
   Hesap? _hesap;
+  Hesap? _silinemeyenHesap;
   Cihaz? _gelen, _giden;
   bool _mesgul = false, _yeniliyor = false, _geriYukleniyor = false;
   bool _geriYukleEtkinlesti = false;
@@ -144,7 +147,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   int _yenileSirasi = 0;
 
   @override
-  Hesap? get hesap => _hesap;
+  Hesap? get hesap => _hesap ?? _silinemeyenHesap;
   @override
   bool get uzaktanErisim => _hesap != null;
   @override
@@ -278,6 +281,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       });
     }
     if (!_oturumGecerli(nesil)) return;
+    _silinemeyenHesap = null;
     _hesap = Hesap(
       eposta: identity['eposta'] as String? ?? '',
       ad: identity['ad'] as String? ?? 'Google hesabın',
@@ -792,13 +796,11 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   }
 
   Future<void> _platformCikis() async {
-    try {
-      if (platformCikis != null) {
-        await platformCikis!();
-      } else if (Platform.isAndroid) {
-        await const MethodChannel('afudesk/google').invokeMethod<void>('cikis');
-      }
-    } catch (_) {}
+    if (platformCikis != null) {
+      await platformCikis!();
+    } else if (Platform.isAndroid) {
+      await const MethodChannel('afudesk/google').invokeMethod<void>('cikis');
+    }
   }
 
   @override
@@ -811,6 +813,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     _geriYukleme?.cancel();
     _heartbeat?.cancel();
     _heartbeat = null;
+    final silinecekHesap = hesap;
     _hesap = null;
     durum = null;
     _giden = null;
@@ -823,13 +826,15 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       }
       try {
         await _kasada(() async {
-          if (nesil == _oturumNesli) await kasa?.sil();
+          await kasa?.sil();
         });
       } finally {
         try {
-          if (nesil == _oturumNesli) {
-            await _platformCikis();
-          }
+          await _platformCikis();
+          _silinemeyenHesap = null;
+        } catch (_) {
+          _silinemeyenHesap = silinecekHesap ?? _silinemeyenHesap;
+          rethrow;
         } finally {
           if (nesil == _oturumNesli) {
             await kes();

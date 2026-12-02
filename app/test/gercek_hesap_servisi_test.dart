@@ -183,6 +183,57 @@ void main() {
     await abone!.cancel();
   });
 
+  test('host durunca gelen cihaz listeden ve yayindan kalkar', () async {
+    host.add(const HostOlay('baglandi', ad: 'Telefon'));
+    final yayin = servis.aktifBaglantilar.first;
+    host.add(const HostOlay('durdu'));
+    expect(servis.baglantilar, isEmpty);
+    expect(await yayin, isEmpty);
+  });
+
+  test('duraklat siradaki kasa silmeyi iptal etmez', () async {
+    final kasa = _SahteKasa()..sifreli = 'eski';
+    final s = GercekHesapServisi(
+      kasa: kasa,
+      islem: servis.islem,
+      kes: servis.kes,
+      googleBaglan: servis.googleBaglan,
+      hostOlaylari: host.stream,
+      platformGirisi: servis.platformGirisi,
+      tarayiciAc: servis.tarayiciAc,
+    );
+    addTearDown(s.dispose);
+    await Future.wait([s.cikisYap(), s.duraklat()]);
+    expect(await kasa.oku(), isNull);
+    expect(islemler, contains('cikis'));
+  });
+
+  test('platform silme hatasi bildirilir ve cikis yeniden denenebilir', () async {
+    var deneme = 0;
+    final hata = StateError('depo');
+    final s = GercekHesapServisi(
+      islem: servis.islem,
+      kes: servis.kes,
+      googleBaglan: servis.googleBaglan,
+      hostOlaylari: host.stream,
+      platformGirisi: servis.platformGirisi,
+      platformCikis: () async {
+        if (++deneme == 1) throw hata;
+      },
+      tarayiciAc: servis.tarayiciAc,
+    );
+    addTearDown(s.dispose);
+    await s.girisYap();
+    await expectLater(s.cikisYap(), throwsA(same(hata)));
+    expect(kesildi, 1);
+    expect(islemler.last, 'cikis');
+    expect(s.hesap, isNotNull);
+    expect(s.uzaktanErisim, isFalse);
+    await s.cikisYap();
+    expect(deneme, 2);
+    expect(s.hesap, isNull);
+  });
+
   test('gelen bağlantı şeridi gerçek kopma olayına kadar kalır', () async {
     host.add(const HostOlay('baglandi', ad: 'Telefon'));
     expect(servis.baglantilar.single.ad, 'Telefon');
