@@ -220,10 +220,62 @@ class RustMotor implements Motor {
   RustMotor({
     this.ayarOku = yerelAyarOku,
     this.ayarYaz = yerelAyarYaz,
-  });
+    Stream<HostOlay> Function({
+      required String ad,
+      required String parola,
+      required bool upnp,
+    })? hostBaslatAkisi,
+    Future<void> Function()? hostDurdurIslemi,
+    void Function({required bool acik})? hostKodAcIslemi,
+    Future<void> Function()? hostKesIslemi,
+    String Function()? varsayilanCihazAdi,
+    Duration Function(int deneme)? hostTekrarBeklemesi,
+  }) : _hostBaslatAkisi = hostBaslatAkisi ?? _varsayilanHostBaslat,
+       _hostDurdurIslemi = hostDurdurIslemi ?? rust.hostDurdur,
+       _hostKodAcIslemi = hostKodAcIslemi ?? rust.hostKodAc,
+       _hostKesIslemi = hostKesIslemi ?? rust.hostKes,
+       _varsayilanCihazAdi = varsayilanCihazAdi ?? rust.cihazAdi,
+       _hostTekrarBeklemesi = hostTekrarBeklemesi ?? _varsayilanHostTekrar;
+
   final Future<String?> Function(String) ayarOku;
   final Future<void> Function(String, String) ayarYaz;
+  final Stream<HostOlay> Function({
+    required String ad,
+    required String parola,
+    required bool upnp,
+  }) _hostBaslatAkisi;
+  final Future<void> Function() _hostDurdurIslemi;
+  final void Function({required bool acik}) _hostKodAcIslemi;
+  final Future<void> Function() _hostKesIslemi;
+  final String Function() _varsayilanCihazAdi;
+  final Duration Function(int deneme) _hostTekrarBeklemesi;
   String? _ozelCihazAdi;
+
+  static HostOlay _hostOlayi(rust.HostOlayi o) => HostOlay(
+    o.tur,
+    kod: o.kod,
+    parola: o.parola,
+    erisim: o.erisim,
+    ad: o.ad,
+    metin: o.metin,
+    kontrol: o.kontrol,
+    pano: o.pano,
+    dosya: o.dosya,
+    yol: o.yol,
+    oyunKolu: o.oyunKolu,
+    kayitli: o.kayitli,
+  );
+
+  static Stream<HostOlay> _varsayilanHostBaslat({
+    required String ad,
+    required String parola,
+    required bool upnp,
+  }) => rust.hostBaslat(ad: ad, parola: parola, upnp: upnp).map(_hostOlayi);
+
+  static Duration _varsayilanHostTekrar(int deneme) {
+    final saniye = (5 * (1 << deneme.clamp(0, 6))).clamp(5, 300);
+    return Duration(seconds: saniye);
+  }
 
   @override
   bool get sesDestegi => Platform.isAndroid && rust.izleyiciSesDestegi();
@@ -241,7 +293,7 @@ class RustMotor implements Motor {
   String cihazAdi() {
     final ozel = _ozelCihazAdi?.trim();
     if (ozel != null && ozel.isNotEmpty) return ozel;
-    return rust.cihazAdi();
+    return _varsayilanCihazAdi();
   }
 
   @override
@@ -266,6 +318,7 @@ class RustMotor implements Motor {
       await ayarYaz('cihazAdi', _ozelCihazAdi ?? '');
     } catch (_) {}
     if (_arkaPlan && baglantiVerilebilir && _bagli == null) {
+      _yenidenDenemeIptal();
       _hostBaslatIc(
         ad: cihazAdi(),
         parola: _sonHostParola,
@@ -276,7 +329,7 @@ class RustMotor implements Motor {
   }
 
   final _hostOlay = StreamController<HostOlay>.broadcast();
-  StreamSubscription<rust.HostOlayi>? _hostAbonelik;
+  StreamSubscription<HostOlay>? _hostAbonelik;
   HostOlay? _sonHazir, _bagli;
   bool _arkaPlan = false;
   bool _arkaPlanTercihi = true;
@@ -284,22 +337,57 @@ class RustMotor implements Motor {
   int _hostNesli = 0;
   String _sonHostParola = '';
   bool _sonHostUpnp = true;
+  Timer? _hostTekrar;
+  int _hostDeneme = 0;
+  Future<void>? _hostDurdurUcus;
+  Future<void> _tercihSirasi = Future<void>.value();
 
   @override
   bool get arkaPlanAcik => _arkaPlan && _arkaPlanTercihi;
 
+  void _yenidenDenemeIptal() {
+    _hostTekrar?.cancel();
+    _hostTekrar = null;
+    _hostDeneme = 0;
+  }
+
+  void _hostTekrarPlanla() {
+    if (!_arkaPlanTercihi ||
+        _arkaPlan ||
+        _hostOlay.isClosed ||
+        !baglantiVerilebilir) {
+      return;
+    }
+    _hostTekrar?.cancel();
+    final sure = _hostTekrarBeklemesi(_hostDeneme);
+    if (_hostDeneme < 6) _hostDeneme++;
+    _hostTekrar = Timer(sure, () {
+      _hostTekrar = null;
+      if (!_arkaPlanTercihi || _arkaPlan || _hostOlay.isClosed) return;
+      _hostBaslatIc(tekrar: true);
+    });
+  }
+
   /// Host akışı aboneliğini iptal eder ve olay denetleyicisini kapatır.
   Future<void> dispose() async {
+    _yenidenDenemeIptal();
     final hostCalisiyordu = _arkaPlan;
     _arkaPlan = false;
+    _sonHazir = null;
+    _bagli = null;
     final abonelik = _hostAbonelik;
     _hostAbonelik = null;
     _hostNesli++;
     final kapandi = _hostOlay.close();
     await abonelik?.cancel();
     await kapandi;
+    if (_hostDurdurUcus != null) {
+      try {
+        await _hostDurdurUcus;
+      } catch (_) {}
+    }
     // Yalnız bu motor host başlattıysa: Rust host + UPnP açık kalmasın.
-    if (hostCalisiyordu) await rust.hostDurdur();
+    if (hostCalisiyordu) await _hostDurdurIslemi();
   }
 
   @override
@@ -310,6 +398,7 @@ class RustMotor implements Motor {
     String parola = '',
     bool upnp = true,
     bool sifirla = false,
+    bool tekrar = false,
   }) {
     if (sifirla) {
       _arkaPlan = false;
@@ -317,79 +406,137 @@ class RustMotor implements Motor {
       _bagli = null;
     }
     if (_arkaPlan || !baglantiVerilebilir || _hostOlay.isClosed) return;
+    if (!tekrar) {
+      _yenidenDenemeIptal();
+    } else {
+      _hostTekrar?.cancel();
+      _hostTekrar = null;
+    }
     _arkaPlan = true;
     _sonHostParola = parola;
     _sonHostUpnp = upnp;
     final nesil = ++_hostNesli;
     unawaited(_hostAbonelik?.cancel());
-    _hostAbonelik = rust
-        .hostBaslat(ad: ad ?? cihazAdi(), parola: parola, upnp: upnp)
-        .listen((o) {
-          if (nesil != _hostNesli) return;
-          final h = HostOlay(
-            o.tur,
-            kod: o.kod,
-            parola: o.parola,
-            erisim: o.erisim,
-            ad: o.ad,
-            metin: o.metin,
-            kontrol: o.kontrol,
-            pano: o.pano,
-            dosya: o.dosya,
-            yol: o.yol,
-            oyunKolu: o.oyunKolu,
-            kayitli: o.kayitli,
-          );
-          switch (h.tur) {
-            case 'hazir':
-              _sonHazir = h;
-              if (_kodEkraniAcik) rust.hostKodAc(acik: true);
-            case 'baglandi':
-              _bagli = h;
-            case 'koptu':
-              _bagli = null;
-            case 'hata':
-              // Başlatılamadı: "Tekrar dene" yeniden başlatabilsin.
-              _bagli = null;
-              _arkaPlan = false;
-          }
-          if (!_hostOlay.isClosed) _hostOlay.add(h);
-        });
+    final hostAd = ad ?? cihazAdi();
+    final durdur = _hostDurdurUcus;
+    final akis = durdur == null
+        ? _hostBaslatAkisi(ad: hostAd, parola: parola, upnp: upnp)
+        : Stream<void>.fromFuture(
+            durdur.then<void>((_) {}, onError: (Object _) {}),
+          ).asyncExpand((_) {
+            if (nesil != _hostNesli || _hostOlay.isClosed) {
+              return const Stream<HostOlay>.empty();
+            }
+            if (_kodEkraniAcik) _hostKodAcIslemi(acik: true);
+            return _hostBaslatAkisi(ad: hostAd, parola: parola, upnp: upnp);
+          });
+    _hostAbonelik = akis.listen(
+      (h) {
+        if (nesil != _hostNesli) return;
+        switch (h.tur) {
+          case 'hazir':
+            _yenidenDenemeIptal();
+            _sonHazir = h;
+            if (_kodEkraniAcik) _hostKodAcIslemi(acik: true);
+          case 'baglandi':
+            _bagli = h;
+          case 'koptu':
+            _bagli = null;
+          case 'hata':
+            // Başlatılamadı: "Tekrar dene" veya arka plan geri çekilmesi yeniden başlatabilsin.
+            _bagli = null;
+            _sonHazir = null;
+            _arkaPlan = false;
+        }
+        if (!_hostOlay.isClosed) _hostOlay.add(h);
+        if (h.tur == 'hata' && _arkaPlanTercihi && !_kodEkraniAcik) {
+          _hostTekrarPlanla();
+        }
+      },
+      onError: (Object e) {
+        if (nesil != _hostNesli) return;
+        _bagli = null;
+        _sonHazir = null;
+        _arkaPlan = false;
+        if (!_hostOlay.isClosed) {
+          _hostOlay.add(HostOlay('hata', metin: hataMetni(e)));
+        }
+        if (_arkaPlanTercihi && !_kodEkraniAcik) _hostTekrarPlanla();
+      },
+      onDone: () {
+        if (nesil != _hostNesli || !_arkaPlan) return;
+        _bagli = null;
+        _sonHazir = null;
+        _arkaPlan = false;
+        if (_arkaPlanTercihi && !_kodEkraniAcik) _hostTekrarPlanla();
+      },
+    );
   }
 
   @override
   void arkaPlanBaslat() {
-    if (!_arkaPlanTercihi) return;
+    if (!_arkaPlanTercihi || _arkaPlan) return;
+    _yenidenDenemeIptal();
     _hostBaslatIc();
   }
 
-  @override
-  Future<void> arkaPlanDurdur() async {
+  Future<void> _hostDurdurIc({required bool tercihiKoru}) async {
+    _yenidenDenemeIptal();
     final calisiyordu = _arkaPlan || _kodEkraniAcik;
-    _arkaPlanTercihi = false;
+    if (!tercihiKoru) _arkaPlanTercihi = false;
     _arkaPlan = false;
     _sonHazir = null;
     _bagli = null;
     _hostNesli++;
     _kodEkraniAcik = false;
+    final abonelik = _hostAbonelik;
+    _hostAbonelik = null;
+    if (abonelik != null) unawaited(abonelik.cancel());
     if (calisiyordu) {
-      rust.hostKodAc(acik: false);
-      await rust.hostDurdur();
+      final onceki = _hostDurdurUcus;
+      Future<void> calistir() async {
+        _hostKodAcIslemi(acik: false);
+        await _hostDurdurIslemi();
+      }
+
+      final islem = onceki == null
+          ? calistir()
+          : onceki.then((_) => calistir(), onError: (Object _) => calistir());
+      _hostDurdurUcus = islem;
+      try {
+        await islem;
+      } finally {
+        if (identical(_hostDurdurUcus, islem)) _hostDurdurUcus = null;
+      }
       if (!_hostOlay.isClosed) _hostOlay.add(const HostOlay('durdu'));
     }
   }
 
   @override
-  Future<void> gelenBaglantiAyarla(bool acik) async {
+  Future<void> arkaPlanDurdur() => _hostDurdurIc(tercihiKoru: false);
+
+  /// Oturum/bağlantılar duraklatıldığında host'u durdurur; kullanıcının
+  /// "Gelen bağlantılara hazır ol" tercihini korur.
+  Future<void> arkaPlanDuraklat() => _hostDurdurIc(tercihiKoru: true);
+
+  @override
+  Future<void> gelenBaglantiAyarla(bool acik) {
     _arkaPlanTercihi = acik;
-    try {
-      await ayarYaz('gelenBaglantiHazir', '$acik');
-    } catch (_) {}
-    if (acik) {
-      _hostBaslatIc();
-    } else {
-      await arkaPlanDurdur();
-    }
+    final sonuc = _tercihSirasi.then((_) async {
+      if (_arkaPlanTercihi != acik) return;
+      try {
+        await ayarYaz('gelenBaglantiHazir', '$acik');
+      } catch (_) {}
+      if (_arkaPlanTercihi != acik) return;
+      if (acik) {
+        _yenidenDenemeIptal();
+        _hostBaslatIc();
+      } else {
+        await _hostDurdurIc(tercihiKoru: false);
+      }
+    });
+    _tercihSirasi = sonuc.then<void>((_) {}, onError: (Object _) {});
+    return sonuc;
   }
 
   @override
@@ -402,7 +549,7 @@ class RustMotor implements Motor {
     _kodEkraniAcik = true;
     final yeniden = yeniKod || parola != _sonHostParola || upnp != _sonHostUpnp;
     _hostBaslatIc(ad: ad, parola: parola, upnp: upnp, sifirla: yeniden);
-    rust.hostKodAc(acik: true);
+    _hostKodAcIslemi(acik: true);
     // Sayfa sonradan açıldı: son durumu (bağlı oturum ya da geçerli kod) hemen göster.
     final son = _bagli ?? _sonHazir;
     if (son != null) yield son;
@@ -424,7 +571,7 @@ class RustMotor implements Motor {
   @override
   Future<void> hostRed() => rust.hostRed();
   @override
-  Future<void> hostKes() => rust.hostKes();
+  Future<void> hostKes() => _hostKesIslemi();
   @override
   Future<void> hostDurdur() async {
     _kodEkraniAcik = false;
@@ -432,9 +579,11 @@ class RustMotor implements Motor {
       await arkaPlanDurdur();
       return;
     }
-    rust.hostKodAc(acik: false);
+    _hostKodAcIslemi(acik: false);
+    if (!_arkaPlan && _hostTekrar == null && !_hostOlay.isClosed) {
+      _hostTekrarPlanla();
+    }
   }
-
   @override
   Stream<IzleyiciOlay> baglan({
     required String kod,

@@ -3,15 +3,17 @@
 use crate::frb_generated::StreamSink;
 use afudesk_core::{
     guvenilen,
-    host::{self, HostAyar, HostKomut, HostOlay},
+    host::{self, HostKomut},
     izleyici::{self, IzleyiciOlay},
     protokol::{FareTusu, Girdi, Izinler, Kontrol},
 };
+#[cfg(any(not(target_os = "android"), test))]
+use afudesk_core::host::{HostAyar, HostOlay};
 use std::{
     future::Future,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         Arc, LazyLock, Mutex, OnceLock,
     },
 };
@@ -29,7 +31,15 @@ pub(super) fn rt() -> &'static tokio::runtime::Runtime {
 }
 
 /// Çalışan host ve komut göndericisi (olay alıcısı pompaya taşınır; kilit tutulmaz).
-static HOST: Mutex<Option<(host::Host, tokio::sync::mpsc::Sender<HostKomut>)>> = Mutex::new(None);
+struct EtkinHost {
+    host: host::Host,
+    komut: tokio::sync::mpsc::Sender<HostKomut>,
+    #[cfg(any(not(target_os = "android"), test))]
+    nesil: u64,
+}
+static HOST: Mutex<Option<EtkinHost>> = Mutex::new(None);
+/// Her `host_baslat` veya `host_durdur` çağrısında artar; iptal edilen başlatma HOST'a yazılmaz.
+static HOST_NESLI: AtomicU64 = AtomicU64::new(0);
 static IZLEYICI: Mutex<Option<Arc<izleyici::Izleyici>>> = Mutex::new(None);
 /// Dart son kareyi çizdi mi? (en-yeni-kazanır geri basıncı)
 static KARE_SERBEST: AtomicBool = AtomicBool::new(true);
@@ -42,8 +52,8 @@ static VERI: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// bayrak burada tutulur; host kurulunca uygulanır.
 static KOD_ACIK: AtomicBool = AtomicBool::new(false);
 /// `host_baslat` çağrılarını seri yapar: eşzamanlı iki başlatma ilk Host'u sessizce düşürmesin.
+#[cfg(any(not(target_os = "android"), test))]
 static HOST_BASLAT_KILIT: Mutex<()> = Mutex::new(());
-/// Gönderilmeyi bekleyen ses karesi sayısı; kopuk bağlantıda bellek birikmesin.
 static SES_BEKLEYEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const SES_BEKLEYEN_SINIR: usize = 50;
 const GIRDI_GONDER_ZAMAN_ASIMI: std::time::Duration = std::time::Duration::from_secs(3);
@@ -71,7 +81,10 @@ pub(super) fn veri() -> Option<PathBuf> {
 }
 
 pub(super) fn host_adresleri() -> Option<(Vec<String>, Vec<String>)> {
-    HOST.lock().unwrap().as_ref().map(|(h, _)| h.google_adresleri())
+    HOST.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|e| e.host.google_adresleri())
 }
 
 pub fn izleyici_google_baglan(kimlik: String, ad: String, olaylar: StreamSink<IzleyiciOlayi>) {
@@ -231,6 +244,7 @@ pub struct GirdiOlayi {
     pub veri: Vec<u8>,
 }
 
+#[cfg(any(not(target_os = "android"), test))]
 fn host_dto(o: HostOlay) -> HostOlayi {
     match o {
         HostOlay::Hazir {
@@ -313,66 +327,146 @@ pub fn surum() -> String {
 /// Uygulama açıkken arka planda çalışan host'u başlatır (kayıtlı cihazlar onayla bağlanabilir);
 /// kodla bağlantı `host_kod_ac(true)` ile ("Bağlantı ver" ekranı) açılır. Önceki host durdurulur.
 pub fn host_baslat(ad: String, parola: String, upnp: bool, olaylar: StreamSink<HostOlayi>) {
-    let _seri = HOST_BASLAT_KILIT.lock().unwrap_or_else(|e| e.into_inner());
-    host_durdur_ic();
-    let hata = |olaylar: &StreamSink<HostOlayi>, m: String| {
-        let _ = olaylar.add(HostOlayi {
-            tur: "hata".into(),
-            metin: m,
-            ..Default::default()
-        });
-    };
     #[cfg(target_os = "android")]
     {
         let _ = (ad, parola, upnp);
-        hata(
-            &olaylar,
-            "Bu cihazdan bağlantı verme henüz desteklenmiyor; yalnız bağlanabilirsin.".into(),
-        );
+        let _ = olaylar.add(HostOlayi {
+            tur: "hata".into(),
+            metin: "Bu cihazdan bağlantı verme henüz desteklenmiyor; yalnız bağlanabilirsin."
+                .into(),
+            ..Default::default()
+        });
         return;
     }
     #[cfg(not(target_os = "android"))]
-    let fab: Arc<dyn afudesk_core::platform::Fabrika> =
-        Arc::new(afudesk_core::platform::masaustu::Gercek);
-    #[cfg(not(target_os = "android"))]
     {
-        let baslangic_kod_acik = KOD_ACIK.load(Ordering::SeqCst);
-        let ayar = HostAyar {
+        let olay_gonder: Arc<dyn Fn(HostOlayi) -> bool + Send + Sync> =
+            Arc::new(move |o| olaylar.add(o).is_ok());
+        let fab: Arc<dyn afudesk_core::platform::Fabrika> =
+            Arc::new(afudesk_core::platform::masaustu::Gercek);
+        host_baslat_gorevi(
             ad,
-            upnp,
             parola,
-            yalniz_yerel: false,
-            dosya_klasoru: None,
-            veri_klasoru: veri(),
-            kod_acik: baslangic_kod_acik,
-        };
-        let mut h = match rt().block_on(host::baslat(ayar, fab)) {
-            Ok(h) => h,
-            Err(e) => return hata(&olaylar, format!("Bağlantı açılamadı: {e}")),
-        };
-        let mut alici = std::mem::replace(&mut h.olaylar, tokio::sync::mpsc::channel(1).1);
-        let tx = h.komut_gonderici();
-        {
-            // Bayrak HOST kilidi altında uygulanır: arada gelen host_kod_ac da aynı kilidi bekler.
-            let mut kilit = HOST.lock().unwrap();
-            let guncel = KOD_ACIK.load(Ordering::SeqCst);
-            if guncel != baslangic_kod_acik {
-                h.kod_ac(guncel);
-            }
-            *kilit = Some((h, tx));
-        }
-        rt().spawn(async move {
-            while let Some(o) = alici.recv().await {
-                if olaylar.add(host_dto(o)).is_err() {
-                    break;
-                }
-            }
-        });
+            upnp,
+            veri(),
+            false,
+            olay_gonder,
+            move |ayar| rt().block_on(host::baslat(ayar, fab)),
+        );
     }
 }
 
+fn host_nesli_artir() -> u64 {
+    HOST_NESLI.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+#[cfg(any(not(target_os = "android"), test))]
+fn host_nesli_gecerli(nesil: u64) -> bool {
+    HOST_NESLI.load(Ordering::SeqCst) == nesil
+}
+
+fn host_mevcut_durdur() {
+    // Kilit durdur() süresince tutulmaz.
+    let eski = HOST.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(mut e) = eski {
+        e.host.durdur();
+    }
+}
+
+#[cfg(any(not(target_os = "android"), test))]
+fn host_nesil_temizle(nesil: u64) {
+    let mut kilit = HOST.lock().unwrap_or_else(|e| e.into_inner());
+    if kilit.as_ref().is_some_and(|e| e.nesil == nesil) {
+        if let Some(mut e) = kilit.take() {
+            drop(kilit);
+            e.host.durdur();
+        }
+    }
+}
+
+#[cfg(any(not(target_os = "android"), test))]
+fn host_baslat_gorevi(
+    ad: String,
+    parola: String,
+    upnp: bool,
+    veri_klasoru: Option<PathBuf>,
+    yalniz_yerel: bool,
+    olay_gonder: Arc<dyn Fn(HostOlayi) -> bool + Send + Sync>,
+    baslat_fn: impl FnOnce(HostAyar) -> anyhow::Result<host::Host>,
+) {
+    let nesil = host_nesli_artir();
+    let _seri = HOST_BASLAT_KILIT.lock().unwrap_or_else(|e| e.into_inner());
+    host_mevcut_durdur();
+    if !host_nesli_gecerli(nesil) {
+        return;
+    }
+    let baslangic_kod_acik = KOD_ACIK.load(Ordering::SeqCst);
+    let ayar = HostAyar {
+        ad,
+        upnp,
+        parola,
+        yalniz_yerel,
+        dosya_klasoru: None,
+        veri_klasoru,
+        kod_acik: baslangic_kod_acik,
+    };
+    let mut h = match baslat_fn(ayar) {
+        Ok(h) => h,
+        Err(e) => {
+            if host_nesli_gecerli(nesil) {
+                let _ = olay_gonder(HostOlayi {
+                    tur: "hata".into(),
+                    metin: format!("Bağlantı açılamadı: {e}"),
+                    ..Default::default()
+                });
+            }
+            return;
+        }
+    };
+    let mut alici = std::mem::replace(&mut h.olaylar, tokio::sync::mpsc::channel(1).1);
+    let tx = h.komut_gonderici();
+    {
+        // Bayrak ve iptal kontrolü HOST kilidi altında yapılır: arada gelen host_kod_ac
+        // ve host_durdur aynı kilidi bekler veya nesli değiştirir.
+        let mut kilit = HOST.lock().unwrap_or_else(|e| e.into_inner());
+        if !host_nesli_gecerli(nesil) {
+            drop(kilit);
+            h.durdur();
+            return;
+        }
+        let guncel = KOD_ACIK.load(Ordering::SeqCst);
+        if guncel != baslangic_kod_acik {
+            h.kod_ac(guncel);
+        }
+        *kilit = Some(EtkinHost {
+            host: h,
+            komut: tx,
+            nesil,
+        });
+    }
+    rt().spawn(async move {
+        while let Some(o) = alici.recv().await {
+            let kapandi = matches!(o, HostOlay::Hata(_));
+            if kapandi {
+                host_nesil_temizle(nesil);
+            }
+            if !olay_gonder(host_dto(o)) {
+                break;
+            }
+            if kapandi {
+                break;
+            }
+        }
+        host_nesil_temizle(nesil);
+    });
+}
+
 fn host_komut(k: HostKomut) {
-    let tx = HOST.lock().unwrap().as_ref().map(|(_, t)| t.clone());
+    let tx = HOST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|e| e.komut.clone());
     if let Some(tx) = tx {
         rt().spawn(async move {
             let _ = tx.send(k).await;
@@ -400,10 +494,10 @@ pub fn host_kes() {
 /// "Bağlantı ver" ekranı açılınca true, kapanınca false: kod yalnız ekran açıkken geçerli.
 #[flutter_rust_bridge::frb(sync)]
 pub fn host_kod_ac(acik: bool) {
-    let kilit = HOST.lock().unwrap();
+    let kilit = HOST.lock().unwrap_or_else(|e| e.into_inner());
     KOD_ACIK.store(acik, Ordering::SeqCst);
-    if let Some((h, _)) = kilit.as_ref() {
-        h.kod_ac(acik);
+    if let Some(e) = kilit.as_ref() {
+        e.host.kod_ac(acik);
     }
 }
 
@@ -415,11 +509,8 @@ pub fn host_durdur() {
 
 /// Bayrağa dokunmadan host'u durdurur (`host_baslat` kendi başlangıç bayrağını korur).
 pub(super) fn host_durdur_ic() {
-    // Kilit durdur() süresince tutulmaz.
-    let eski = HOST.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some((mut h, _)) = eski {
-        h.durdur();
-    }
+    host_nesli_artir();
+    host_mevcut_durdur();
 }
 
 /// Koda bağlan. Her şey (hatalar dahil: `tur = "hata"`) `olaylar` akışından gelir.
@@ -848,8 +939,11 @@ mod terminal_testleri {
         .is_none());
     }
 
+    static HOST_TEST_KILIT: Mutex<()> = Mutex::new(());
+
     #[test]
     fn host_kod_ac_host_kurulmadan_bayragi_tutar() {
+        let _seri = HOST_TEST_KILIT.lock().unwrap_or_else(|e| e.into_inner());
         KOD_ACIK.store(false, Ordering::SeqCst);
         host_kod_ac(true);
         assert!(KOD_ACIK.load(Ordering::SeqCst));
@@ -861,6 +955,183 @@ mod terminal_testleri {
         assert!(!KOD_ACIK.load(Ordering::SeqCst));
     }
 
+    fn sahte_host_kur(ayar: HostAyar) -> anyhow::Result<host::Host> {
+        let fab = Arc::new(afudesk_core::platform::sahte::SahteFabrika::new(64, 48));
+        rt().block_on(host::baslat(ayar, fab))
+    }
+
+    #[test]
+    fn tur9_bulgu3_host_durdur_sonrasi_tamamlanan_host_baslat_yetim_host_birakmaz() {
+        let _seri = HOST_TEST_KILIT.lock().unwrap_or_else(|e| e.into_inner());
+        host_durdur();
+        let (basladi_tx, basladi_rx) = std::sync::mpsc::channel();
+        let (devam_tx, devam_rx) = std::sync::mpsc::channel();
+        let (olay_tx, olay_rx) = std::sync::mpsc::channel();
+        let gonder: Arc<dyn Fn(HostOlayi) -> bool + Send + Sync> =
+            Arc::new(move |o| olay_tx.send(o).is_ok());
+
+        let isci = std::thread::spawn(move || {
+            host_baslat_gorevi(
+                "TestPC".into(),
+                "123456".into(),
+                false,
+                None,
+                true,
+                gonder,
+                move |ayar| {
+                    let _ = basladi_tx.send(());
+                    let _ = devam_rx.recv();
+                    sahte_host_kur(ayar)
+                },
+            );
+        });
+
+        basladi_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        // host_durdur HOST_BASLAT_KILIT'i beklemeden hemen döner.
+        host_durdur();
+        assert!(host_adresleri().is_none());
+
+        let _ = devam_tx.send(());
+        isci.join().unwrap();
+
+        assert!(host_adresleri().is_none());
+        assert!(
+            olay_rx.try_recv().is_err(),
+            "İptal edilen host_baslat olay yaymamalı"
+        );
+    }
+
+    #[test]
+    fn tur9_bulgu3_hizli_kapat_ac_yarisinda_ikinci_host_korunur() {
+        let _seri = HOST_TEST_KILIT.lock().unwrap_or_else(|e| e.into_inner());
+        host_durdur();
+        let (b1_tx, b1_rx) = std::sync::mpsc::channel();
+        let (d1_tx, d1_rx) = std::sync::mpsc::channel();
+        let (o1_tx, o1_rx) = std::sync::mpsc::channel();
+        let (o2_tx, o2_rx) = std::sync::mpsc::channel();
+
+        let t1 = std::thread::spawn(move || {
+            host_baslat_gorevi(
+                "Bir".into(),
+                "111111".into(),
+                false,
+                None,
+                true,
+                Arc::new(move |o| o1_tx.send(o).is_ok()),
+                move |ayar| {
+                    let _ = b1_tx.send(());
+                    let _ = d1_rx.recv();
+                    sahte_host_kur(ayar)
+                },
+            );
+        });
+        b1_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+
+        host_durdur();
+
+        let t2 = std::thread::spawn(move || {
+            host_baslat_gorevi(
+                "Iki".into(),
+                "222222".into(),
+                false,
+                None,
+                true,
+                Arc::new(move |o| o2_tx.send(o).is_ok()),
+                sahte_host_kur,
+            );
+        });
+        // İkinci başlatmanın sıraya girip HOST_NESLI'ni almasını bekle.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let _ = d1_tx.send(());
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let olay = o2_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("İkinci host hazır olayı gelmeli");
+        assert_eq!(olay.tur, "hazir");
+        assert!(host_adresleri().is_some());
+        assert!(o1_rx.try_recv().is_err());
+
+        host_durdur();
+        assert!(host_adresleri().is_none());
+    }
+
+    #[test]
+    fn tur9_bulgu2_hata_sonrasi_host_temizlenir_ama_yeni_host_korunur() {
+        let _seri = HOST_TEST_KILIT.lock().unwrap_or_else(|e| e.into_inner());
+        host_durdur();
+        let (o1_tx, o1_rx) = std::sync::mpsc::channel();
+        let (yapay_tx1, yapay_rx1) = tokio::sync::mpsc::channel(4);
+        let yapay_rx1 = std::sync::Mutex::new(Some(yapay_rx1));
+
+        host_baslat_gorevi(
+            "TestPC".into(),
+            "123456".into(),
+            false,
+            None,
+            true,
+            Arc::new(move |o| o1_tx.send(o).is_ok()),
+            move |ayar| {
+                let mut h = sahte_host_kur(ayar)?;
+                h.olaylar = yapay_rx1.lock().unwrap().take().unwrap();
+                Ok(h)
+            },
+        );
+        assert!(host_adresleri().is_some());
+
+        yapay_tx1
+            .blocking_send(HostOlay::Hata("Ağ bağlantısı bulunamadı.".into()))
+            .unwrap();
+        let olay = o1_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(olay.tur, "hata");
+        assert!(
+            host_adresleri().is_none(),
+            "Hata olayında ölü HOST hemen temizlenmeli"
+        );
+
+        // İkinci host varken birinci hostun alıcı kapanışı ikinciyi silmemeli.
+        let (o2_tx, _o2_rx) = std::sync::mpsc::channel();
+        let (o3_tx, _o3_rx) = std::sync::mpsc::channel();
+        let (yapay_tx2, yapay_rx2) = tokio::sync::mpsc::channel(4);
+        let yapay_rx2 = std::sync::Mutex::new(Some(yapay_rx2));
+        host_baslat_gorevi(
+            "Ilk".into(),
+            "111111".into(),
+            false,
+            None,
+            true,
+            Arc::new(move |o| o2_tx.send(o).is_ok()),
+            move |ayar| {
+                let mut h = sahte_host_kur(ayar)?;
+                h.olaylar = yapay_rx2.lock().unwrap().take().unwrap();
+                Ok(h)
+            },
+        );
+        host_baslat_gorevi(
+            "Yeni".into(),
+            "222222".into(),
+            false,
+            None,
+            true,
+            Arc::new(move |o| o3_tx.send(o).is_ok()),
+            sahte_host_kur,
+        );
+        drop(yapay_tx2);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            host_adresleri().is_some(),
+            "Eski alıcının kapanışı yeni HOST'u silmemeli"
+        );
+
+        host_durdur();
+    }
     #[test]
     fn ses_kuyrugu_sinirlidir() {
         let sayac = std::sync::atomic::AtomicUsize::new(0);
@@ -981,7 +1252,11 @@ pub fn guvenilen_yeniden_adla(kimlik: String, ad: String) {
     }
 }
 pub async fn cevrimici_kimlikler() -> Vec<String> {
-    let kimlik = HOST.lock().unwrap().as_ref().map(|(h, _)| h.kimlik());
+    let kimlik = HOST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|e| e.host.kimlik());
     let kimlikler = afudesk_core::ag::cevrimici_kimlikler(kimlik).await;
     *ACIK_KIMLIKLER.lock().unwrap() = kimlikler.clone();
     kimlikler

@@ -26,6 +26,8 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     required this.googleBaglan,
     required this.kes,
     this.izleyiciKes,
+    this.hostDuraklat,
+    this.hostBaslat,
     required Stream<HostOlay> hostOlaylari,
     required this.platformGirisi,
     this.platformIptal,
@@ -39,9 +41,11 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
         _gelen = Cihaz(id: 'gelen', ad: o.ad, cevrimici: true);
         _yayinla();
       } else if (o.tur == 'koptu' || o.tur == 'hata') {
+        final hazirdi = _hostHazir;
         if (o.tur == 'hata') _hostHazir = false;
         _gelen = null;
         _yayinla();
+        if (o.tur == 'hata' && hazirdi) _hostDurumuYenile();
       } else if (o.tur == 'hazir') {
         _hostHazir = true;
         _hostDurumuYenile();
@@ -80,6 +84,8 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       await motor.izleyiciKapat();
     },
     izleyiciKes: motor.izleyiciKapat,
+    hostDuraklat: motor.arkaPlanDuraklat,
+    hostBaslat: motor.arkaPlanBaslat,
     hostOlaylari: motor.hostOlaylari,
     platformGirisi: (nonce, {bool sessiz = false}) async => Map<String, dynamic>.from(
       (await const MethodChannel(
@@ -100,6 +106,8 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   /// Otomatik yeniden denemede yalnız giden izleyiciyi kapatır; bu PC'ye bağlı
   /// başkasının (gelen) oturumu düşmesin. Verilmezse [kes] kullanılır.
   final Future<void> Function()? izleyiciKes;
+  final Future<void> Function()? hostDuraklat;
+  final void Function()? hostBaslat;
   final Future<Map<String, dynamic>> Function(String nonce, {bool sessiz}) platformGirisi;
   final Future<void> Function()? platformIptal;
   final Future<bool> Function(String) tarayiciAc;
@@ -398,10 +406,14 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     _oturumNesli++;
     _duraklatildi = true;
     _baglantiNesli++;
+    _yenileTekrar = false;
     _heartbeat?.cancel();
     _geriYukleme?.cancel();
     try {
       await platformIptal?.call();
+    } catch (_) {}
+    try {
+      await hostDuraklat?.call();
     } catch (_) {}
     try {
       await _cagir('duraklat');
@@ -430,6 +442,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       _geriYukleniyor = false;
     }
     _duraklatildi = false;
+    hostBaslat?.call();
     _geriYukleme?.cancel();
     _mesgul = true;
     final islem = ++_etkinIslem;

@@ -644,4 +644,111 @@ void main() {
       servis.dispose();
     },
   );
+
+  testWidgets(
+    'duraklat sonrasinda yeniden giriste host baslatilir ve Drive nabzi erisimi acar',
+    (tester) async {
+      final kasa = _Kasa();
+      final ops = <String>[];
+      var baslatSayisi = 0;
+      var durdurSayisi = 0;
+      final kodAcilan = <bool>[];
+      final akislar = <StreamController<HostOlay>>[];
+      final motor = RustMotor(
+        varsayilanCihazAdi: () => 'TEST-PC',
+        ayarOku: (k) async => null,
+        ayarYaz: (_, _) async {},
+        hostKodAcIslemi: ({required acik}) => kodAcilan.add(acik),
+        hostDurdurIslemi: () async {
+          durdurSayisi++;
+        },
+        hostKesIslemi: () async {},
+        hostBaslatAkisi: ({required ad, required parola, required upnp}) {
+          baslatSayisi++;
+          final c = StreamController<HostOlay>(sync: true);
+          akislar.add(c);
+          return c.stream;
+        },
+      );
+      final servis = GercekHesapServisi(
+        kasa: kasa,
+        islem: (op, _) async {
+          ops.add(op);
+          if (op == 'geriYukle') return '{"ad":"PC","erisim":true,"oturum":"yeni"}';
+          if (op == 'baslat') return '{"url":"https://accounts.google.com/o/oauth2"}';
+          if (op == 'tamamla') {
+            return '{"ad":"PC","erisim":false,"oturum":"yeni2"}';
+          }
+          return '{}';
+        },
+        googleBaglan: (_) => const Stream<IzleyiciOlay>.empty(),
+        kes: () async {
+          await motor.hostKes();
+        },
+        hostDuraklat: motor.arkaPlanDuraklat,
+        hostBaslat: motor.arkaPlanBaslat,
+        hostOlaylari: motor.hostOlaylari,
+        platformGirisi: (nonce, {bool sessiz = false}) async =>
+            throw StateError('Masaüstü'),
+        tarayiciAc: (_) async => true,
+      );
+
+      motor.arkaPlanBaslat();
+      akislar[0].add(const HostOlay('hazir', kod: 'eski-kod', parola: '1', erisim: 'x'));
+      await servis.geriYukle();
+      await tester.pump();
+      expect(motor.arkaPlanAcik, isTrue);
+      expect(baslatSayisi, 1);
+
+      // Duraklat host'u durdurur ve motor durumunu sıfırlar, tercihi korur.
+      await servis.duraklat();
+      await tester.pump();
+      expect(servis.hesap, isNull);
+      expect(motor.arkaPlanAcik, isFalse);
+      expect(durdurSayisi, 1);
+
+      // Uygulamayı kapatmadan yeniden giriş: tercih açıksa arka plan host'u tekrar başlar.
+      ops.clear();
+      await servis.girisYap();
+      expect(servis.hesap, isNotNull);
+      expect(baslatSayisi, 2);
+      expect(motor.arkaPlanAcik, isTrue);
+
+      // Host hazır olunca tamamla sırasında erisim=false olsa da Drive nabzı hemen yenilenir.
+      akislar[1].add(const HostOlay('hazir', kod: 'yeni-kod', parola: '2', erisim: 'x'));
+      await tester.pump();
+      expect(ops, contains('yenile'));
+
+      // Tekrar duraklatılıp Kodla bağlantı açıldığında ölü _sonHazir dönmez, yeni host başlar.
+      await servis.duraklat();
+      await tester.pump();
+      expect(motor.arkaPlanAcik, isFalse);
+      expect(durdurSayisi, 2);
+
+      final kodlar = <String>[];
+      final ekranAbonelik = motor.hostBaslat(ad: 'TEST-PC').listen((o) {
+        if (o.tur == 'hazir') kodlar.add(o.kod);
+      });
+      await tester.pump();
+      expect(baslatSayisi, 3);
+      expect(kodlar, isEmpty);
+      akislar[2].add(const HostOlay('hazir', kod: 'kod-3', parola: '3', erisim: 'x'));
+      await tester.pump();
+      expect(kodlar, ['kod-3']);
+      unawaited(ekranAbonelik.cancel());
+      await motor.hostDurdur();
+      // Gelen bağlantı tercihi kapalıysa duraklat sonrası girişte host başlatılmaz.
+      await motor.gelenBaglantiAyarla(false);
+      await servis.girisYap();
+      expect(baslatSayisi, 3);
+      expect(motor.arkaPlanAcik, isFalse);
+
+      servis.dispose();
+      for (final c in akislar) {
+        unawaited(c.close());
+      }
+      unawaited(motor.dispose());
+      await tester.pump();
+    },
+  );
 }

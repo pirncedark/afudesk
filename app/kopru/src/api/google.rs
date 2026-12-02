@@ -346,17 +346,17 @@ fn cihaz_durumu_guncelle(
     simdi: i64,
 ) {
     match host_adresleri {
-        Some((adresler, relaylar)) => {
+        Some((adresler, relaylar)) if !adresler.is_empty() || !relaylar.is_empty() => {
             k.adresler = adresler;
             k.relaylar = relaylar;
             k.erisim = true;
         }
-        None if masaustu => {
+        _ if masaustu => {
             k.adresler.clear();
             k.relaylar.clear();
             k.erisim = false;
         }
-        None => {}
+        _ => {}
     }
     k.son_gorulme = simdi;
 }
@@ -470,7 +470,6 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
             if islem == "duraklat" {
                 afudesk::host_kes();
                 afudesk::izleyici_kapat();
-                afudesk::host_durdur();
             }
             if let Some(g) = g {
                 let mut kayit = g.cihaz.clone();
@@ -1205,5 +1204,41 @@ mod tests {
         assert!(motor_gecerli(nesil).is_err());
         let yeni = MOTOR_NESLI.load(std::sync::atomic::Ordering::SeqCst);
         assert!(motor_gecerli(yeni).is_ok());
+    }
+
+    #[test]
+    fn tur9_bulgu2_bos_adres_ve_relay_masaustunde_erisim_kapali_yazar() {
+        let mut k = test_cihaz_kaydi();
+        cihaz_durumu_guncelle(&mut k, Some((vec![], vec![])), true, 200);
+        assert!(!k.erisim);
+        assert!(k.adresler.is_empty());
+        assert!(k.relaylar.is_empty());
+        assert_eq!(k.son_gorulme, 200);
+
+        cihaz_durumu_guncelle(
+            &mut k,
+            Some((vec!["1.2.3.4:5".into()], vec![])),
+            true,
+            250,
+        );
+        assert!(k.erisim);
+        assert_eq!(k.adresler, vec!["1.2.3.4:5"]);
+        assert!(k.relaylar.is_empty());
+
+        cihaz_durumu_guncelle(
+            &mut k,
+            Some((vec![], vec!["https://relay.example/".into()])),
+            true,
+            300,
+        );
+        assert!(k.erisim);
+        assert!(k.adresler.is_empty());
+        assert_eq!(k.relaylar, vec!["https://relay.example/"]);
+
+        let mut android = test_cihaz_kaydi();
+        android.adresler.clear();
+        android.relaylar.clear();
+        cihaz_durumu_guncelle(&mut android, Some((vec![], vec![])), false, 400);
+        assert!(android.erisim);
     }
 }
