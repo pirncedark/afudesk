@@ -1499,19 +1499,13 @@ fn wire__crate__api__oyun__sunshine_pin_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_kullanici = <String>::sse_decode(&mut deserializer);
-            let api_parola = <String>::sse_decode(&mut deserializer);
             let api_pin = <String>::sse_decode(&mut deserializer);
             let api_cihaz = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ()>((move || {
-                    let output_ok = Ok::<_, ()>(crate::api::oyun::sunshine_pin(
-                        api_kullanici,
-                        api_parola,
-                        api_pin,
-                        api_cihaz,
-                    ))?;
+                    let output_ok =
+                        Ok::<_, ()>(crate::api::oyun::sunshine_pin(api_pin, api_cihaz))?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1878,6 +1872,7 @@ impl SseDecode for crate::api::oyun::OyunBilgi {
         let mut var_sunshineKurulu = <bool>::sse_decode(deserializer);
         let mut var_yonetimPortu = <Option<u16>>::sse_decode(deserializer);
         let mut var_sunshineYerel = <bool>::sse_decode(deserializer);
+        let mut var_sunshineKimlikHazir = <bool>::sse_decode(deserializer);
         let mut var_kurulumSurumu = <String>::sse_decode(deserializer);
         let mut var_sunshineSurum = <Option<String>>::sse_decode(deserializer);
         let mut var_servisCalisiyor = <Option<bool>>::sse_decode(deserializer);
@@ -1887,6 +1882,7 @@ impl SseDecode for crate::api::oyun::OyunBilgi {
             sunshine_kurulu: var_sunshineKurulu,
             yonetim_portu: var_yonetimPortu,
             sunshine_yerel: var_sunshineYerel,
+            sunshine_kimlik_hazir: var_sunshineKimlikHazir,
             kurulum_surumu: var_kurulumSurumu,
             sunshine_surum: var_sunshineSurum,
             servis_calisiyor: var_servisCalisiyor,
@@ -2157,6 +2153,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::oyun::OyunBilgi {
             self.sunshine_kurulu.into_into_dart().into_dart(),
             self.yonetim_portu.into_into_dart().into_dart(),
             self.sunshine_yerel.into_into_dart().into_dart(),
+            self.sunshine_kimlik_hazir.into_into_dart().into_dart(),
             self.kurulum_surumu.into_into_dart().into_dart(),
             self.sunshine_surum.into_into_dart().into_dart(),
             self.servis_calisiyor.into_into_dart().into_dart(),
@@ -2412,6 +2409,7 @@ impl SseEncode for crate::api::oyun::OyunBilgi {
         <bool>::sse_encode(self.sunshine_kurulu, serializer);
         <Option<u16>>::sse_encode(self.yonetim_portu, serializer);
         <bool>::sse_encode(self.sunshine_yerel, serializer);
+        <bool>::sse_encode(self.sunshine_kimlik_hazir, serializer);
         <String>::sse_encode(self.kurulum_surumu, serializer);
         <Option<String>>::sse_encode(self.sunshine_surum, serializer);
         <Option<bool>>::sse_encode(self.servis_calisiyor, serializer);

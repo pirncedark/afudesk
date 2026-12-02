@@ -212,8 +212,6 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiOyunSunshineKur();
 
   Future<String?> crateApiOyunSunshinePin({
-    required String kullanici,
-    required String parola,
     required String pin,
     required String cihaz,
   });
@@ -1448,8 +1446,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @override
   Future<String?> crateApiOyunSunshinePin({
-    required String kullanici,
-    required String parola,
     required String pin,
     required String cihaz,
   }) {
@@ -1457,8 +1453,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(kullanici, serializer);
-          sse_encode_String(parola, serializer);
           sse_encode_String(pin, serializer);
           sse_encode_String(cihaz, serializer);
           pdeCallFfi(
@@ -1473,7 +1467,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiOyunSunshinePinConstMeta,
-        argValues: [kullanici, parola, pin, cihaz],
+        argValues: [pin, cihaz],
         apiImpl: this,
       ),
     );
@@ -1481,7 +1475,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiOyunSunshinePinConstMeta => const TaskConstMeta(
     debugName: "sunshine_pin",
-    argNames: ["kullanici", "parola", "pin", "cihaz"],
+    argNames: ["pin", "cihaz"],
   );
 
   @override
@@ -1748,17 +1742,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   OyunBilgi dco_decode_oyun_bilgi(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return OyunBilgi(
       moonlightKurulu: dco_decode_bool(arr[0]),
       sunshineKurulu: dco_decode_bool(arr[1]),
       yonetimPortu: dco_decode_opt_box_autoadd_u_16(arr[2]),
       sunshineYerel: dco_decode_bool(arr[3]),
-      kurulumSurumu: dco_decode_String(arr[4]),
-      sunshineSurum: dco_decode_opt_String(arr[5]),
-      servisCalisiyor: dco_decode_opt_box_autoadd_bool(arr[6]),
-      kodlayicilar: dco_decode_list_String(arr[7]),
+      sunshineKimlikHazir: dco_decode_bool(arr[4]),
+      kurulumSurumu: dco_decode_String(arr[5]),
+      sunshineSurum: dco_decode_opt_String(arr[6]),
+      servisCalisiyor: dco_decode_opt_box_autoadd_bool(arr[7]),
+      kodlayicilar: dco_decode_list_String(arr[8]),
     );
   }
 
@@ -2099,6 +2094,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_sunshineKurulu = sse_decode_bool(deserializer);
     var var_yonetimPortu = sse_decode_opt_box_autoadd_u_16(deserializer);
     var var_sunshineYerel = sse_decode_bool(deserializer);
+    var var_sunshineKimlikHazir = sse_decode_bool(deserializer);
     var var_kurulumSurumu = sse_decode_String(deserializer);
     var var_sunshineSurum = sse_decode_opt_String(deserializer);
     var var_servisCalisiyor = sse_decode_opt_box_autoadd_bool(deserializer);
@@ -2108,6 +2104,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       sunshineKurulu: var_sunshineKurulu,
       yonetimPortu: var_yonetimPortu,
       sunshineYerel: var_sunshineYerel,
+      sunshineKimlikHazir: var_sunshineKimlikHazir,
       kurulumSurumu: var_kurulumSurumu,
       sunshineSurum: var_sunshineSurum,
       servisCalisiyor: var_servisCalisiyor,
@@ -2419,6 +2416,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.sunshineKurulu, serializer);
     sse_encode_opt_box_autoadd_u_16(self.yonetimPortu, serializer);
     sse_encode_bool(self.sunshineYerel, serializer);
+    sse_encode_bool(self.sunshineKimlikHazir, serializer);
     sse_encode_String(self.kurulumSurumu, serializer);
     sse_encode_opt_String(self.sunshineSurum, serializer);
     sse_encode_opt_box_autoadd_bool(self.servisCalisiyor, serializer);

@@ -54,23 +54,15 @@ Future<void> sunshineKur() => RustLib.instance.api.crateApiOyunSunshineKur();
 Future<void> sunshineBaslat() =>
     RustLib.instance.api.crateApiOyunSunshineBaslat();
 
-Future<String?> sunshinePin({
-  required String kullanici,
-  required String parola,
-  required String pin,
-  required String cihaz,
-}) => RustLib.instance.api.crateApiOyunSunshinePin(
-  kullanici: kullanici,
-  parola: parola,
-  pin: pin,
-  cihaz: cihaz,
-);
+Future<String?> sunshinePin({required String pin, required String cihaz}) =>
+    RustLib.instance.api.crateApiOyunSunshinePin(pin: pin, cihaz: cihaz);
 
 class OyunBilgi {
   final bool moonlightKurulu;
   final bool sunshineKurulu;
   final int? yonetimPortu;
   final bool sunshineYerel;
+  final bool sunshineKimlikHazir;
   final String kurulumSurumu;
   final String? sunshineSurum;
   final bool? servisCalisiyor;
@@ -81,6 +73,7 @@ class OyunBilgi {
     required this.sunshineKurulu,
     this.yonetimPortu,
     required this.sunshineYerel,
+    required this.sunshineKimlikHazir,
     required this.kurulumSurumu,
     this.sunshineSurum,
     this.servisCalisiyor,
@@ -93,6 +86,7 @@ class OyunBilgi {
       sunshineKurulu.hashCode ^
       yonetimPortu.hashCode ^
       sunshineYerel.hashCode ^
+      sunshineKimlikHazir.hashCode ^
       kurulumSurumu.hashCode ^
       sunshineSurum.hashCode ^
       servisCalisiyor.hashCode ^
@@ -107,6 +101,7 @@ class OyunBilgi {
           sunshineKurulu == other.sunshineKurulu &&
           yonetimPortu == other.yonetimPortu &&
           sunshineYerel == other.sunshineYerel &&
+          sunshineKimlikHazir == other.sunshineKimlikHazir &&
           kurulumSurumu == other.kurulumSurumu &&
           sunshineSurum == other.sunshineSurum &&
           servisCalisiyor == other.servisCalisiyor &&

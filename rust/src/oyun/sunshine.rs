@@ -17,6 +17,7 @@ use std::{
 #[derive(Debug, Default)]
 pub struct SunshineDurumu {
     pub kurulu: bool,
+    pub kimlik_hazir: bool,
     pub yonetim_portu: Option<u16>,
     pub servis_calisiyor: Option<bool>,
     pub servis_adi: Option<String>,
@@ -203,6 +204,7 @@ pub fn durum() -> Result<SunshineDurumu, String> {
     Ok(SunshineDurumu {
         yonetim_portu: conf.as_deref().and_then(|s| yonetim_portu(s).ok()),
         kurulu: sunshine_kurulu(&k),
+        kimlik_hazir: kimlik_oku().is_ok(),
         servis_calisiyor: k.servis,
         servis_adi: k.servis_adi,
         surum: k.surum.filter(|v| !v.trim().is_empty()),
@@ -310,6 +312,80 @@ fn sunshine_kurulu(k: &Kurulum) -> bool {
     k.exe.is_some() || k.servis.is_some()
 }
 
+const YENIDEN_HAZIRLA: &str = "Oyun yayınını yeniden hazırla.";
+
+fn kimlik_yolu() -> Result<PathBuf, &'static str> {
+    dirs::data_local_dir()
+        .map(|p| p.join("AfuDesk").join("sunshine.dpapi"))
+        .ok_or(YENIDEN_HAZIRLA)
+}
+
+#[cfg(windows)]
+fn rastgele_hex<const N: usize>() -> String {
+    use rand::{rngs::OsRng, RngCore};
+    let mut bytes = [0; N];
+    OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn kimlik_ac(path: &Path) -> Result<(String, String), &'static str> {
+    let bytes = crate::google_depo::oku(path).map_err(|_| YENIDEN_HAZIRLA)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| YENIDEN_HAZIRLA)?;
+    let (ad, parola) = text.split_once(':').ok_or(YENIDEN_HAZIRLA)?;
+    if ad.len() != 32 || parola.len() != 64
+        || !ad.bytes().chain(parola.bytes()).all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(YENIDEN_HAZIRLA);
+    }
+    Ok((ad.into(), parola.into()))
+}
+
+fn kimlik_oku() -> Result<(String, String), &'static str> {
+    kimlik_ac(&kimlik_yolu()?)
+}
+
+// The unelevated helper owns a delete-on-close handle. EOF on the pipe (also
+// on cancellation or parent death) releases it. The protected DACL applies
+// at CreateNew, before any bytes exist. Both processes resolve Windows Temp.
+#[cfg(windows)]
+fn gecici_kimlik(ad: &str, parola: &str, dosya: &str) -> Result<std::process::Child, &'static str> {
+    use std::{io::{BufRead, BufReader, Write}, os::windows::process::CommandExt, process::{Command, Stdio}};
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$s = [Security.AccessControl.FileSecurity]::new()
+$s.SetAccessRuleProtection($true,$false)
+foreach ($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value,'S-1-5-18','S-1-5-32-544')) {
+    $id = [Security.Principal.SecurityIdentifier]::new($sid)
+    $s.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($id,'FullControl','Allow'))
+}
+$p = [IO.Path]::Combine([Environment]::GetFolderPath('Windows'),'Temp','@FILE@')
+$f = [IO.FileStream]::new($p,'CreateNew',[Security.AccessControl.FileSystemRights]::FullControl,'Read, Delete',4096,'DeleteOnClose',$s)
+try {
+    $bytes = [Text.Encoding]::ASCII.GetBytes([Console]::ReadLine())
+    $f.Write($bytes,0,$bytes.Length)
+    $f.Flush()
+    [Console]::WriteLine('READY')
+    [void][Console]::ReadLine()
+} finally { $f.Dispose() }
+"#.replace("@FILE@", dosya);
+    let mut child = Command::new(PathBuf::from(std::env::var_os("SystemRoot").ok_or(YENIDEN_HAZIRLA)?)
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .creation_flags(0x08000000)
+        .args(["-NoProfile","-NonInteractive","-Command",&script])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().map_err(|_| YENIDEN_HAZIRLA)?;
+    let mut line = String::new();
+    let ready = writeln!(child.stdin.as_mut().unwrap(), "{ad}:{parola}").is_ok()
+        && child.stdin.as_mut().unwrap().flush().is_ok()
+        && BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).is_ok()
+        && line.trim() == "READY";
+    if !ready {
+        let _ = child.wait();
+        return Err(YENIDEN_HAZIRLA);
+    }
+    Ok(child)
+}
+
 #[cfg(windows)]
 pub fn kur() -> Result<(), String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -327,17 +403,26 @@ pub fn kur() -> Result<(), String> {
     } else {
         (kurulum_betigi(), 960_000)
     };
+    let path = kimlik_yolu()?;
+    let (ad, parola) = (rastgele_hex::<16>(), rastgele_hex::<32>());
+    let dosya = format!("AfuDesk-{}.tmp", rastgele_hex::<16>());
+    let mut aktarim = gecici_kimlik(&ad, &parola, &dosya)?;
+    let script = script.replace("@FILE@", &dosya);
     let kod = STANDARD.encode(
         script
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
             .collect::<Vec<_>>(),
     );
-    kurulum_sonucu(yetkili_calistir(
+    let sonuc = kurulum_sonucu(yetkili_calistir(
         r"WindowsPowerShell\v1.0\powershell.exe",
         &format!("-NoLogo -NoProfile -NonInteractive -EncodedCommand {kod}"),
         zaman_asimi,
-    ))
+    ));
+    let _ = aktarim.wait(); // closes stdin, releasing the temporary file
+    sonuc?;
+    crate::google_depo::yaz(&path, format!("{ad}:{parola}").as_bytes())
+        .map_err(|_| YENIDEN_HAZIRLA.to_owned())
 }
 
 #[cfg(not(windows))]
@@ -528,7 +613,25 @@ function Set-SunshineLocal {
             Update-SunshineLocalConf $confPath
         } catch { return 25 }
         Stop-SunshineService $svc
-        Start-SunshineService $svc
+        try {
+            $file = [IO.Path]::Combine([Environment]::GetFolderPath('Windows'),'Temp','@FILE@')
+            $stream = $null
+            try {
+                $stream = [IO.File]::Open($file,'Open','Read','ReadWrite, Delete')
+                $reader = [IO.StreamReader]::new($stream)
+                $pair = $reader.ReadToEnd()
+                if ($pair -cnotmatch '\A([0-9a-f]{32}):([0-9a-f]{64})\z') { throw 'credentials' }
+                $root = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($confPath))
+                Push-Location -LiteralPath $root
+                try {
+                    & ([IO.Path]::Combine($root,'sunshine.exe')) --creds $Matches[1] $Matches[2] *> $null
+                    if ($LASTEXITCODE -ne 0) { throw 'credentials' }
+                } finally { Pop-Location }
+            } finally {
+                if ($stream) { $stream.Dispose() }
+                try { if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) } } catch { }
+            }
+        } catch { return 25 } finally { Start-SunshineService $svc }
         return 0
     } catch { return 24 } finally { $svc.Dispose() }
 }
@@ -756,8 +859,15 @@ async fn api_oku<T: serde::de::DeserializeOwned>(
     istek: reqwest::RequestBuilder,
 ) -> Result<T, String> {
     let yanit = istek.send().await.map_err(|_| BAGLANTI_HATASI)?;
-    if yanit.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err("Sunshine oturumu açılamadı, kullanıcı adını ve parolayı kontrol edin.".into());
+    if yanit.status() == reqwest::StatusCode::UNAUTHORIZED
+        || (yanit.status() == reqwest::StatusCode::TEMPORARY_REDIRECT
+            && yanit
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                == Some("/welcome"))
+    {
+        return Err(YENIDEN_HAZIRLA.into());
     }
     if !yanit.status().is_success() {
         return Err(API_YOK.into());
@@ -781,26 +891,54 @@ fn tek_istek(istekler: &[Bekleyen]) -> Result<&str, &'static str> {
     }
 }
 
+fn girdi_dogrula<'a>(pin: &str, cihaz_adi: &'a str) -> Result<&'a str, &'static str> {
+    if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Moonlight’ta görünen dört haneli PIN’i girin.");
+    }
+    let cihaz_adi = cihaz_adi.trim();
+    if cihaz_adi.len() > 128 {
+        return Err("Cihaz için kısa bir ad girin.");
+    }
+    Ok(if cihaz_adi.is_empty() { "Moonlight" } else { cihaz_adi })
+}
+
 pub async fn pin_eslestir(
+    pin: &str,
+    cihaz_adi: &str,
+) -> Result<(), String> {
+    let cihaz_adi = girdi_dogrula(pin, cihaz_adi)?;
+    let (kullanici, parola) = kimlik_oku()?;
+    let (client, port) = tokio::task::spawn_blocking(yerel_istemci)
+        .await
+        .map_err(|_| BAGLANTI_HATASI)??;
+    let sonuc = pin_eslestir_temel(
+        &client,
+        &format!("https://127.0.0.1:{port}"),
+        &kullanici,
+        &parola,
+        pin,
+        cihaz_adi,
+    )
+    .await;
+    if matches!(&sonuc, Err(e) if e == YENIDEN_HAZIRLA) {
+        if let Ok(yol) = kimlik_yolu() {
+            let _ = crate::google_depo::sil(&yol);
+        }
+    }
+    sonuc
+}
+
+async fn pin_eslestir_temel(
+    client: &reqwest::Client,
+    temel_url: &str,
     kullanici: &str,
     parola: &str,
     pin: &str,
     cihaz_adi: &str,
 ) -> Result<(), String> {
-    if kullanici.is_empty() || kullanici.contains(':') || parola.is_empty() {
-        return Err("Sunshine kullanıcı adını ve parolasını girin.".into());
-    }
-    if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("Moonlight’ta görünen dört haneli PIN’i girin.".into());
-    }
-    if cihaz_adi.trim().is_empty() || cihaz_adi.len() > 128 {
-        return Err("Cihaz için kısa bir ad girin.".into());
-    }
-    let (client, port) = tokio::task::spawn_blocking(yerel_istemci)
-        .await
-        .map_err(|_| BAGLANTI_HATASI)??;
-    let csrf = format!("https://127.0.0.1:{port}/api/csrf-token");
-    let pin_url = format!("https://127.0.0.1:{port}/api/pin");
+    let cihaz_adi = girdi_dogrula(pin, cihaz_adi)?;
+    let csrf = format!("{temel_url}/api/csrf-token");
+    let pin_url = format!("{temel_url}/api/pin");
     #[derive(Deserialize)]
     struct Liste {
         pairings: Vec<Bekleyen>,
@@ -835,6 +973,143 @@ pub async fn pin_eslestir(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn kimlik_dpapi_ile_saklanir_ve_gecici_dosya_kapaninca_silinir() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sunshine.dpapi");
+        let ad = rastgele_hex::<16>();
+        let parola = rastgele_hex::<32>();
+        assert_ne!(parola, rastgele_hex::<32>());
+        let metin = format!("{ad}:{parola}");
+        crate::google_depo::yaz(&path, metin.as_bytes()).unwrap();
+        assert!(!std::fs::read(&path).unwrap().windows(64).any(|w| w == parola.as_bytes()));
+        assert!(kimlik_ac(&path).is_ok_and(|v| v == (ad.clone(), parola.clone())));
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(kimlik_ac(&path).is_err());
+        crate::google_depo::yaz(&path, b"kisa:bicim").unwrap();
+        assert!(kimlik_ac(&path).is_err());
+        let dosya = format!("AfuDesk-{}.tmp", rastgele_hex::<16>());
+        let tmp = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("Temp").join(&dosya);
+        let mut aktarim = gecici_kimlik(&ad, &parola, &dosya).unwrap();
+        let mut okunan = String::new();
+        std::fs::OpenOptions::new().read(true).share_mode(7).open(&tmp).unwrap()
+            .read_to_string(&mut okunan).unwrap();
+        assert!(okunan == metin);
+        std::fs::remove_file(&tmp).unwrap();
+        assert!(aktarim.wait().unwrap().success());
+        assert!(!tmp.exists());
+
+        let dosya2 = format!("AfuDesk-{}.tmp", rastgele_hex::<16>());
+        let tmp2 = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("Temp").join(&dosya2);
+        let mut aktarim2 = gecici_kimlik(&ad, &parola, &dosya2).unwrap();
+        assert!(tmp2.exists());
+        assert!(aktarim2.wait().unwrap().success());
+        assert!(!tmp2.exists());
+    }
+
+    fn test_http_istemci() -> reqwest::Client {
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        reqwest::Client::builder()
+            .tls_backend_preconfigured(tls)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn yetkisiz_api_yeniden_hazirlamaya_yonlendirir() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for yanit in [
+            b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /welcome\r\nContent-Length: 0\r\n\r\n".as_slice(),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 1024];
+                let _ = socket.read(&mut buf).await;
+                socket.write_all(yanit).await.unwrap();
+            });
+            let client = test_http_istemci();
+            assert_eq!(api_oku::<bool>(client.get(format!("http://{addr}"))).await, Err(YENIDEN_HAZIRLA.into()));
+        }
+    }
+
+    #[tokio::test]
+    async fn pin_eslestir_sakli_kimlik_ve_401_akisi() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let ad = "0123456789abcdef0123456789abcdef";
+        let parola = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        let beklenen_auth = format!("Basic {}", STANDARD.encode(format!("{ad}:{parola}")));
+        let pairing_id = "abcdef0123456789abcdef0123456789";
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let json_ok = |body: String| {
+                format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+            };
+            for step in 0..4 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 2048];
+                loop {
+                    let n = socket.read(&mut tmp).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    let s = String::from_utf8_lossy(&buf);
+                    if let Some((head, body)) = s.split_once("\r\n\r\n") {
+                        let cl = head
+                            .lines()
+                            .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse::<usize>().ok()))
+                            .unwrap_or(0);
+                        if body.len() >= cl {
+                            break;
+                        }
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf);
+                assert!(req.contains(&beklenen_auth), "step {step} missing auth: {req}");
+                let resp = match step {
+                    0 => json_ok(format!("{{\"pairings\":[{{\"id\":\"{pairing_id}\"}}]}}")),
+                    1 => json_ok("{\"csrf_token\":\"tok-secret\"}".to_owned()),
+                    2 => {
+                        assert!(req.to_ascii_lowercase().contains("x-csrf-token: tok-secret"));
+                        assert!(req.contains("\"pin\":\"1234\"") && req.contains("\"name\":\"Moonlight\""));
+                        json_ok("{\"status\":true}".to_owned())
+                    }
+                    _ => "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                };
+                socket.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = test_http_istemci();
+        let url = format!("http://{addr}");
+        assert_eq!(pin_eslestir_temel(&client, &url, ad, parola, "1234", "  ").await, Ok(()));
+        assert_eq!(
+            pin_eslestir_temel(&client, &url, ad, parola, "1234", "Salon TV").await,
+            Err(YENIDEN_HAZIRLA.into())
+        );
+        assert!(girdi_dogrula("12", "").is_err());
+    }
 
     #[test]
     fn sunshine_ayarlarini_dosyadaki_sirayla_okur() {

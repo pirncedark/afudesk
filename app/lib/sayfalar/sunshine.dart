@@ -39,8 +39,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
   String? _hata, _sonuc;
   bool _mesgul = true;
   bool _baslatiyor = false;
-  final _ad = TextEditingController();
-  final _parola = TextEditingController();
+  bool _kimlikReddedildi = false;
   final _cihaz = TextEditingController();
   final _pin = TextEditingController();
 
@@ -52,7 +51,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
 
   @override
   void dispose() {
-    for (final c in [_ad, _parola, _cihaz, _pin]) {
+    for (final c in [_cihaz, _pin]) {
       c.dispose();
     }
     super.dispose();
@@ -87,6 +86,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
     String? hata;
     try {
       await oyun.sunshineKur();
+      _kimlikReddedildi = false;
     } catch (e) {
       final mesaj = e is AnyhowException
           ? e.message.split('\n').first.trim()
@@ -138,6 +138,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
   }
 
   Future<void> _eslestir() async {
+    if (_mesgul || _baslatiyor) return;
     setState(() {
       _mesgul = true;
       _hata = null;
@@ -147,21 +148,13 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
     try {
       if (!RegExp(r'^[0-9]{4}$').hasMatch(_pin.text)) {
         hata = 'Moonlight ekranındaki dört haneli PIN’i gir.';
-      } else if (_ad.text.trim().isEmpty ||
-          _parola.text.isEmpty ||
-          _cihaz.text.trim().isEmpty) {
-        hata =
-            'Eşleştirmek için cihaz adını ve Sunshine giriş bilgilerini gir.';
       } else {
         hata = await oyun.sunshinePin(
-          kullanici: _ad.text.trim(),
-          parola: _parola.text,
           pin: _pin.text,
           cihaz: _cihaz.text.trim(),
         );
         if (mounted && hata == null) {
           _pin.clear();
-          _parola.clear();
         }
       }
     } catch (_) {
@@ -171,6 +164,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
         setState(() {
           _mesgul = false;
           _hata = hata;
+          if (hata == 'Oyun yayınını yeniden hazırla.') _kimlikReddedildi = true;
           if (hata == null) _sonuc = 'PIN gönderildi, Moonlight’tan devam et.';
         });
       }
@@ -196,6 +190,8 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
   @override
   Widget build(BuildContext context) {
     final bilgi = _bilgi;
+    final hazir = bilgi != null && bilgi.sunshineKurulu &&
+        bilgi.sunshineYerel && bilgi.sunshineKimlikHazir && !_kimlikReddedildi;
     return Scaffold(
       appBar: GloryCamAppBar(
         title: const Text('Bu bilgisayarda oyun yayını'),
@@ -216,8 +212,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
                 padding: const EdgeInsets.all(20),
                 children: [
                   if (_mesgul || _baslatiyor) const LinearProgressIndicator(),
-                  if (bilgi != null &&
-                      (!bilgi.sunshineKurulu || !bilgi.sunshineYerel)) ...[
+                  if (bilgi != null && !hazir) ...[
                     FilledButton(
                       style: FilledButton.styleFrom(
                         minimumSize: const Size.fromHeight(48),
@@ -230,9 +225,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
                       ),
                     ),
                   ],
-                  if (bilgi != null &&
-                      bilgi.sunshineKurulu &&
-                      bilgi.sunshineYerel) ...[
+                  if (hazir) ...[
                     if (bilgi.servisCalisiyor == false) ...[
                       const Text('Oyun yayını durdu.'),
                       const SizedBox(height: 12),
@@ -280,24 +273,7 @@ class _SunshineDurum extends State<_SunshineSayfasi> {
                       TextField(
                         controller: _cihaz,
                         decoration: const InputDecoration(
-                          labelText: 'Eşleştirilen cihazın adı',
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: _ad,
-                        decoration: const InputDecoration(
-                          labelText: 'Sunshine kullanıcı adı',
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: _parola,
-                        obscureText: true,
-                        enableSuggestions: false,
-                        autocorrect: false,
-                        decoration: const InputDecoration(
-                          labelText: 'Sunshine parolası',
+                          labelText: 'Cihaz adı (isteğe bağlı)',
                         ),
                       ),
                       const SizedBox(height: 12),

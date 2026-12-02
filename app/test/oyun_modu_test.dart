@@ -20,6 +20,10 @@ class _OyunKoprusu implements RustLibApi {
 
   bool? servisCalisiyor;
   bool sunshineYerel = false;
+  bool kimlikHazir = true;
+  String? pinHatasi;
+  @override
+  Future<String?> crateApiOyunSunshinePin({required String pin, required String cihaz}) async => pinHatasi;
   int kurulum = 0;
   Completer<void>? indirme;
   @override
@@ -28,6 +32,7 @@ class _OyunKoprusu implements RustLibApi {
     await indirme?.future;
     servisCalisiyor = true;
     sunshineYerel = true;
+    kimlikHazir = true;
   }
 
   int baslatma = 0;
@@ -46,6 +51,7 @@ class _OyunKoprusu implements RustLibApi {
     moonlightKurulu: true,
     sunshineKurulu: servisCalisiyor != null,
     sunshineYerel: sunshineYerel,
+    sunshineKimlikHazir: kimlikHazir,
     servisCalisiyor: servisCalisiyor,
     kodlayicilar: const [],
   );
@@ -428,6 +434,51 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
+
+  testWidgets('Kimlik yoksa hazırlatır, PIN reddedilirse tekrar hazırlatır', (t) async {
+    kopru.servisCalisiyor = true;
+    kopru.sunshineYerel = true;
+    kopru.kimlikHazir = false;
+    addTearDown(() {
+      kopru.servisCalisiyor = null;
+      kopru.sunshineYerel = false;
+      kopru.kimlikHazir = true;
+      kopru.pinHatasi = null;
+    });
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: SunshineDugmesi())));
+    await t.tap(find.byTooltip('Bu bilgisayarda oyun yayını'));
+    await t.pumpAndSettle();
+    expect(find.text('Oyun yayınını hazırla'), findsOneWidget);
+    expect(find.text('Eşleştir'), findsNothing);
+    await t.tap(find.text('Oyun yayınını hazırla'));
+    await t.pumpAndSettle();
+    expect(find.byType(TextField), findsNWidgets(2));
+    expect(find.text('Moonlight PIN’i'), findsOneWidget);
+    expect(find.text('Cihaz adı (isteğe bağlı)'), findsOneWidget);
+    expect(find.text('Sunshine kullanıcı adı'), findsNothing);
+    expect(find.text('Sunshine parolası'), findsNothing);
+
+    await t.enterText(find.byType(TextField).first, '1234');
+    await t.ensureVisible(find.text('Eşleştir'));
+    await t.tap(find.text('Eşleştir'));
+    await t.pumpAndSettle();
+    expect(find.text('PIN gönderildi, Moonlight’tan devam et.'), findsOneWidget);
+
+    await t.enterText(find.byType(TextField).first, '1234');
+    kopru.pinHatasi = 'Oyun yayınını yeniden hazırla.';
+    await t.ensureVisible(find.text('Eşleştir'));
+    await t.tap(find.text('Eşleştir'));
+    await t.pumpAndSettle();
+    expect(find.text('Oyun yayınını yeniden hazırla.'), findsOneWidget);
+    expect(find.text('Oyun yayınını hazırla'), findsOneWidget);
+    expect(find.text('Eşleştir'), findsNothing);
+
+    kopru.pinHatasi = null;
+    await t.tap(find.text('Oyun yayınını hazırla'));
+    await t.pumpAndSettle();
+    expect(find.text('Hazır'), findsOneWidget);
+    expect(find.text('Eşleştir'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets(
     'Kurulu ama yerel olmayan Sunshine için hazırla düğmesi görünür, teknik yönlendirme çıkmaz',

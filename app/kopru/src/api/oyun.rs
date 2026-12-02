@@ -11,6 +11,7 @@ pub struct OyunBilgi {
     pub sunshine_kurulu: bool,
     pub yonetim_portu: Option<u16>,
     pub sunshine_yerel: bool,
+    pub sunshine_kimlik_hazir: bool,
     pub kurulum_surumu: String,
     pub sunshine_surum: Option<String>,
     pub servis_calisiyor: Option<bool>,
@@ -27,6 +28,7 @@ pub fn oyun_durum() -> anyhow::Result<OyunBilgi> {
         moonlight_kurulu: moonlight_kurulu(),
         sunshine_kurulu: durum.kurulu,
         yonetim_portu: durum.yonetim_portu,
+        sunshine_kimlik_hazir: durum.kimlik_hazir,
         sunshine_yerel: durum.yalniz_yerel == Some(true),
         kurulum_surumu: sunshine::SABIT_SURUM.into(),
         sunshine_surum: durum.surum,
@@ -326,13 +328,11 @@ pub fn sunshine_baslat() -> anyhow::Result<()> {
 }
 
 pub fn sunshine_pin(
-    kullanici: String,
-    parola: String,
     pin: String,
     cihaz: String,
 ) -> Option<String> {
     afudesk::rt()
-        .block_on(sunshine::pin_eslestir(&kullanici, &parola, &pin, &cihaz))
+        .block_on(sunshine::pin_eslestir(&pin, &cihaz))
         .err()
 }
 
