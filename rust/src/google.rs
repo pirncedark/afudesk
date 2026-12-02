@@ -429,6 +429,16 @@ pub fn karar(
 }
 
 #[cfg(test)]
+pub(crate) fn test_jwks() -> (&'static str, &'static str) {
+    (dizin_testleri::TEST_JWKS, dizin_testleri::WEB)
+}
+
+#[cfg(test)]
+pub(crate) fn test_imzali_kanit(change: impl FnOnce(&mut serde_json::Value)) -> String {
+    dizin_testleri::signed_claims(change)
+}
+
+#[cfg(test)]
 mod dizin_testleri {
     use super::*;
     use crate::google_dizin::Dizin;
@@ -591,12 +601,12 @@ mod dizin_testleri {
 
     // Ephemeral test-only RSA key; no production credentials.
     const TEST_KEY: &str = "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDr7-Tg9GQeazhH-qgLsgHQ-wg-KAoI1Azfs28NfaqqwrYWcMBMjFxQnKexWbynqtN-MSlu_bVazyvGT7c04A20dbOM-SElVQr3Y_tILWmxGi1xXKq1QYHfIaMBEeBVeqYbJpsk74T5LbQtAa-75p2R-DIcD5XswkIflnY6tQuB1Lb6tGPa3X-DusHhff_7Ei1B8zBazt3L6hBLXW21WmmH5wR-aHVBsb8F31TpJ2gbDEu5KUDbjOBIuACDzTnSmMov2E97mfKwbCl4HaUVakwX17U6ZfCIqTQxffy8sqXxkAfIxukAI74GjZIFmf55v4PqvM2LfnZrkMO2vPZ0GuBLAgMBAAECggEALL3VXYN66PnUNnImI_GhvoucSI03Oe1cc5-HU7uc_bzm4uKG1P1ZFEBg3JTz3afba3bPMKkUFyBqYLUFPRWwA6S-Y-Fqk7XI2pkvMcTK4jbgnzq_dJfzlOjADJfjPtJ_ZW6wxRRW1xn_rPlA5hUZlHDIr-GUwM0l1O-nhAKJKBldUIwT6HTkdo79_Ufpik6qdjm3pFrOtJKmwqnUHbxsEaVXRPeA-ZNiujddfECYG1sH7U_pzf8th0DDh_TpLWUoQ3WGmBZefsvrI-pY-xzwLfTKE4RTQZksJOeRfjDRtzqEsKyBSQ_lxAtR2JSa4jzHe548f5JZemp-N3gGVHkvoQKBgQD5tSSYuoDfed4Oc27waTO5pqnog3XeWJihfEcQMd0IQIhred5lVancxYXmOwd9LCpQYrMwRo1lcmfB2uRVFPatt5ITDHAhtsc6Ab-hR20QYfSzjd10PuM5auKeqMjGwJ5lCYkd-zJPrZ2nFoTpd-yDmse5RrnkCFPmy0Y7HZm1ZQKBgQDx4er-scWTsM4F-9Ic9FOEue7wDFv7wWZ1CzkpM7iAi891n3dmqUijw2VivaeIJJ8sr15FW4x3fcZCRTQDl1qkFCDJYM6NYzlz9M_yuAhe_4cNsn-ctkc4h2qKXq4jP4XdgtJPZSfV6ypL6haTgbUjkaw9bb3gUTGk7vXpd_d77wKBgQCVW-Qn9mZfRWWs_x68bjCiOy4mBXvbIuMotE1NQoYTCYaPwrVjp3mStBMDQwuXs3Mb4e2MUqcApw2oxmUM_x0Ni1-0RRxNDibca29T6IUz52OWgqSTg4omLeifPhXZzBzyEmIRrM7LGe3So4WcoD63-Ty9dbB61QBaa_v2IB5wgQKBgHa-TqvcP79iY7HCTwLR2xJkaO1FU_7CkfbRnK0ia-gHOsBmmao3XqaubN5Ndqo6OD4qlV_9MncSsrqj2IYOznuQOgxCTwRP-st3GoLwX4Orc_SAdW9MeKhCqkXldx1suN3mtDIv2Z-FxAzijVS6r18Xy3OYpUcy9OkgOm7z6vXXAoGBAJ1RaTMv5B87GqkeJwXgoLsJXFnQ_tKrk93ZvbXMK5xMLQ0mcMJ6Z9GVW5oiPKZ_BTTC4uCzBgOmTJcF15ocQEZqkkZc6gCf--06LELJjxuA9bJmEZbt5Sz23IKgrr5nMKKyRIRQ9U9uFPu3p7ixGYG62D0e6WykqOWCCT1sASAi";
-    const TEST_JWKS: &str = r#"{"keys": [{"kid": "android-test", "kty": "RSA", "alg": "RS256", "n": "6-_k4PRkHms4R_qoC7IB0PsIPigKCNQM37NvDX2qqsK2FnDATIxcUJynsVm8p6rTfjEpbv21Ws8rxk-3NOANtHWzjPkhJVUK92P7SC1psRotcVyqtUGB3yGjARHgVXqmGyabJO-E-S20LQGvu-adkfgyHA-V7MJCH5Z2OrULgdS2-rRj2t1_g7rB4X3_-xItQfMwWs7dy-oQS11ttVpph-cEfmh1QbG_Bd9U6SdoGwxLuSlA24zgSLgAg8050pjKL9hPe5nysGwpeB2lFWpMF9e1OmXwiKk0MX38vLKl8ZAHyMbpACO-Bo2SBZn-eb-D6rzNi352a5DDtrz2dBrgSw", "e": "AQAB"}]}"#;
-    const WEB: &str = "319814222024-web.apps.googleusercontent.com";
+    pub(super) const TEST_JWKS: &str = r#"{"keys": [{"kid": "android-test", "kty": "RSA", "alg": "RS256", "n": "6-_k4PRkHms4R_qoC7IB0PsIPigKCNQM37NvDX2qqsK2FnDATIxcUJynsVm8p6rTfjEpbv21Ws8rxk-3NOANtHWzjPkhJVUK92P7SC1psRotcVyqtUGB3yGjARHgVXqmGyabJO-E-S20LQGvu-adkfgyHA-V7MJCH5Z2OrULgdS2-rRj2t1_g7rB4X3_-xItQfMwWs7dy-oQS11ttVpph-cEfmh1QbG_Bd9U6SdoGwxLuSlA24zgSLgAg8050pjKL9hPe5nysGwpeB2lFWpMF9e1OmXwiKk0MX38vLKl8ZAHyMbpACO-Bo2SBZn-eb-D6rzNi352a5DDtrz2dBrgSw", "e": "AQAB"}]}"#;
+    pub(super) const WEB: &str = "319814222024-web.apps.googleusercontent.com";
     const ANDROID: &str = "319814222024-android.apps.googleusercontent.com";
     const NOW: i64 = 1_700_000_100;
 
-    fn signed_claims(change: impl FnOnce(&mut serde_json::Value)) -> String {
+    pub(super) fn signed_claims(change: impl FnOnce(&mut serde_json::Value)) -> String {
         use ring::{
             rand::SystemRandom,
             signature::{RsaKeyPair, RSA_PKCS1_SHA256},

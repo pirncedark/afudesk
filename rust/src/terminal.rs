@@ -324,7 +324,7 @@ pub(crate) fn yuzey_kirp(kare: &Goruntu, cerceve: Alan, alan: Alan) -> Result<Go
         ..alan
     };
     ensure!(
-        kesisim(yerel, kare.genislik, kare.yukseklik)? == yerel,
+        kesisim(yerel, kare.genislik, kare.yukseklik).ok() == Some(yerel),
         "Terminal görünmüyor, yeniden seç."
     );
     kirp(kare, yerel)
@@ -906,10 +906,27 @@ mod tests {
         assert_eq!(&kirpilmis.rgba[12..16], &[2, 2, 200, 255]);
 
         // Çerçeve boyutu yakalanan yüzeyle uyuşmazsa masaüstü ya da bozuk kare dönmez.
-        assert!(yuzey_kirp(&pencere_yuzeyi, Alan { en: 5, ..cerceve }, alan).is_err());
-        // İstemci alanı pencere çerçevesi dışına taşarsa reddedilir.
-        assert!(yuzey_kirp(&pencere_yuzeyi, cerceve, Alan { x: 99, ..alan }).is_err());
-        assert!(yuzey_kirp(&pencere_yuzeyi, cerceve, Alan { en: 10, ..alan }).is_err());
+        assert_eq!(
+            yuzey_kirp(&pencere_yuzeyi, Alan { en: 5, ..cerceve }, alan)
+                .err()
+                .unwrap()
+                .to_string(),
+            "Terminal boyutu değişti, yeniden seç."
+        );
+        // İstemci alanı pencere çerçevesi dışına taşarsa geçici uyumsuzluk döner.
+        for tasan in [
+            Alan { x: 99, ..alan },
+            Alan { x: 200, ..alan },
+            Alan { en: 10, ..alan },
+        ] {
+            assert_eq!(
+                yuzey_kirp(&pencere_yuzeyi, cerceve, tasan)
+                    .err()
+                    .unwrap()
+                    .to_string(),
+                "Terminal görünmüyor, yeniden seç."
+            );
+        }
     }
 
     #[cfg(windows)]

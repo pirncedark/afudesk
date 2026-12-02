@@ -285,9 +285,17 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     final islem = ++_etkinIslem;
     final nesil = _oturumNesli;
     var etkinlesti = false, beklemede = false;
+    var yenidenKur = false, durumDegisti = false;
     try {
       final kayit = await kasa!.oku();
-      if (kayit == null || _kapali || nesil != _oturumNesli) return;
+      if (_kapali || nesil != _oturumNesli) return;
+      if (kayit == null) {
+        if (durum == 'Bağlanıyor…') {
+          durum = null;
+          durumDegisti = true;
+        }
+        return;
+      }
       durum = 'Bağlanıyor…';
       _yayinla();
       Map identity;
@@ -363,14 +371,20 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
         await _kasada(() => kasa!.sil());
         durum = '$e'.contains('(G7)') ? 'Kaydedilmiş giriş bulunamadı. Yeniden bağlanmak için dokun.' : _yenidenGiris;
       } else {
-        _sessizTekrar();
+        yenidenKur = true;
       }
-      _yayinla();
+      durumDegisti = true;
     } finally {
       if (_etkinIslem == islem) {
         _geriYukleniyor = false;
         _geriYukleEtkinlesti = false;
         _mesgul = false;
+        if (yenidenKur && _oturumGecerli(nesil)) {
+          _sessizTekrar();
+        }
+        if (durumDegisti && _oturumGecerli(nesil)) {
+          _yayinla();
+        }
         if (_yenileTekrar) {
           _yenileTekrar = false;
           _hostDurumuYenile();
@@ -425,6 +439,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       _yayinla();
     }
     var asama = 'baslat';
+    var yenidenKur = false;
     try {
       if (kesilenGeriYukleme) {
         try {
@@ -465,15 +480,16 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       } catch (_) {
         /* Keep the original failure. */
       }
-      if (yenidenYukle && _oturumGecerli(nesil)) {
-        _sessizTekrar();
-        _yayinla();
-      }
+      yenidenKur = yenidenYukle && _oturumGecerli(nesil);
       if (hata is HesapHatasi && hata is! GoogleHatasi) rethrow;
       throw tani;
     } finally {
       if (_etkinIslem == islem) {
         _mesgul = false;
+        if (yenidenKur && _oturumGecerli(nesil)) {
+          _sessizTekrar();
+          _yayinla();
+        }
         if (_yenileTekrar) {
           _yenileTekrar = false;
           _hostDurumuYenile();
@@ -490,7 +506,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _yenile() async {
+  Future<void> _yenile({bool kanitIcin = false}) async {
     if (_kapali || _duraklatildi || _yeniliyor || _mesgul || _hesap == null) {
       return;
     }
@@ -499,7 +515,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     try {
       Object? identity;
       try {
-        identity = await _cagir('yenile');
+        identity = await _cagir('yenile', kanitIcin ? 'kanit' : '');
       } catch (err) {
         if (!'$err'.contains('android_sessiz')) rethrow;
         identity = await _androidYenile();
@@ -625,6 +641,10 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
               if (nesil != _baglantiNesli || _kapali) {
                 if (_giden == null) yield o;
                 return;
+              }
+              if (o.tur == 'kanit_yenile') {
+                unawaited(_yenile(kanitIcin: true));
+                continue;
               }
               if (o.tur == 'hata' &&
                   o.metin.contains('android_sessiz') &&

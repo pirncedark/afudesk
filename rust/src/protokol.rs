@@ -171,10 +171,12 @@ pub enum Kontrol {
 /// Eski host bunu normal SaatSor olarak yanıtlar. Eski istemci bu değeri üretmez.
 /// Hız yoklaması (u64::MAX - 1) ile çakışmaz; yeni Kontrol varyantı gerektirmez.
 pub const SES_SOR: u64 = u64::MAX - 2;
+/// Host → izleyici: Google kanıtının süresi dolmadan yenisini ister (`SaatSor` üzerinde).
+/// Eski izleyici bunu tanımaz ve oturumu bozmadan yok sayar.
+pub const KANIT_SOR: u64 = u64::MAX - 3;
 /// Normal host saati bu değeri alamaz.
 pub const SES_VAR: u64 = u64::MAX;
 pub const SES_SURUCU_YOK: u64 = u64::MAX - 1;
-
 pub fn ses_girdisi(g: &Girdi) -> bool {
     matches!(g, Girdi::SesAc | Girdi::Ses(_) | Girdi::SesKapat)
 }
@@ -679,6 +681,33 @@ mod testler {
         let (mut a, mut b) = tokio::io::duplex(64);
         a.write_all(&(u32::MAX).to_be_bytes()).await.unwrap();
         assert!(oku::<_, Kontrol>(&mut b).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn kanit_yenileme_eski_tel_ile_uyumlu() {
+        let (mut yeni, mut eski) = tokio::io::duplex(4096);
+        let istek = Kontrol::SaatSor {
+            izleyici_ms: KANIT_SOR,
+        };
+        let yanit = Kontrol::MerhabaGoogle {
+            kanit: crate::google_baglanti::Kanit("taze-kanit".into()),
+            ad: "Telefon".into(),
+        };
+        yaz(&mut yeni, &istek).await.unwrap();
+        yaz(&mut yeni, &yanit).await.unwrap();
+        assert_eq!(
+            oku::<_, EskiKontrol>(&mut eski).await.unwrap(),
+            Some(EskiKontrol::SaatSor {
+                izleyici_ms: KANIT_SOR
+            })
+        );
+        assert_eq!(
+            oku::<_, EskiKontrol>(&mut eski).await.unwrap(),
+            Some(EskiKontrol::MerhabaGoogle {
+                kanit: crate::google_baglanti::Kanit("taze-kanit".into()),
+                ad: "Telefon".into()
+            })
+        );
     }
 
     #[tokio::test]

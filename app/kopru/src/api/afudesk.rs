@@ -611,6 +611,10 @@ fn izleyici_pompala(sonuc: anyhow::Result<izleyici::Izleyici>, olaylar: StreamSi
                     kucuk,
                     ..Default::default()
                 },
+                IzleyiciOlay::KanitYenile => IzleyiciOlayi {
+                    tur: "kanit_yenile".into(),
+                    ..Default::default()
+                },
             };
             if olaylar.add(dto).is_err() {
                 break;

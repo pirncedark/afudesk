@@ -524,4 +524,124 @@ void main() {
     expect(kasa.veri, isNull);
     servis.dispose();
   });
+
+  testWidgets(
+    'geriYukle yeniden deneme beklerken girisYap tarayici acamazsa kilit birakilip tekrar ve nabiz surer',
+    (tester) async {
+      final kasa = _Kasa();
+      var geriYukleDeneme = 0;
+      var yenileSayisi = 0;
+      final servis = GercekHesapServisi(
+        kasa: kasa,
+        islem: (op, _) async {
+          if (op == 'geriYukle') {
+            if (++geriYukleDeneme == 1) throw StateError('(G5)');
+            return '{"ad":"Eski","oturum":"yeni"}';
+          }
+          if (op == 'yenile') {
+            yenileSayisi++;
+            return '{}';
+          }
+          if (op == 'baslat') {
+            return '{"url":"https://accounts.google.com/o/oauth2"}';
+          }
+          return '{}';
+        },
+        googleBaglan: (_) => const Stream<IzleyiciOlay>.empty(),
+        kes: () async {},
+        hostOlaylari: const Stream<HostOlay>.empty(),
+        platformGirisi: (nonce, {bool sessiz = false}) async =>
+            throw StateError('Masaüstü'),
+        tarayiciAc: (_) async => false,
+      );
+
+      // PC ağ yokken açılır → 5 sn yeniden deneme zamanlayıcısı kurulur.
+      await servis.geriYukle();
+      expect(geriYukleDeneme, 1);
+      expect(servis.durum, 'Bağlanıyor…');
+
+      // Dinleyici tam bildirim anında işlem kilidinin serbest olduğunu ve kilitlenmediğini doğrular.
+      var bildirimAnindaYenidenDenenebilir = false;
+      servis.addListener(() {
+        if (servis.durum == 'Bağlanıyor…' && servis.hesap == null) {
+          bildirimAnindaYenidenDenenebilir = true;
+        }
+      });
+
+      // Kullanıcı bekleme sırasında elle Google girişine dokunur; tarayıcı açılamaz.
+      await expectLater(
+        servis.girisYap(),
+        throwsA(
+          isA<HesapHatasi>().having(
+            (h) => h.mesaj,
+            'mesaj',
+            'Tarayıcı açılamadı, yeniden dene.',
+          ),
+        ),
+      );
+      expect(bildirimAnindaYenidenDenenebilir, isTrue);
+      expect(kasa.veri, 'kayitli');
+
+      // İkinci kez doğrudan giriş de işlem kilidinde takılı kalmamalı.
+      await expectLater(servis.girisYap(), throwsA(isA<HesapHatasi>()));
+
+      // Ağ geri geldiğinde kayıtlı oturum zamanlayıcıyla kurtarılır ve 60 sn nabzı çalışır.
+      await tester.pump(const Duration(seconds: 20));
+      await tester.idle();
+      expect(geriYukleDeneme, 2);
+      expect(servis.hesap?.ad, 'Eski');
+      expect(servis.durum, isNull);
+      expect(kasa.veri, 'yeni');
+
+      await tester.pump(const Duration(seconds: 60));
+      await tester.idle();
+      expect(yenileSayisi, 1);
+      servis.dispose();
+    },
+  );
+
+  testWidgets(
+    'dinleyici bildirim aninda geriYukle cagirsa bile girisYap kilidi onceden birakmis olur',
+    (tester) async {
+      final kasa = _Kasa();
+      var geriYukleDeneme = 0;
+      var iceridenGeriYuklendi = false;
+      late GercekHesapServisi servis;
+      servis = GercekHesapServisi(
+        kasa: kasa,
+        islem: (op, _) async {
+          if (op == 'geriYukle') {
+            if (++geriYukleDeneme == 1) throw StateError('(G5)');
+            return '{"ad":"Kurtuldu","oturum":"yeni"}';
+          }
+          if (op == 'baslat') {
+            return '{"url":"https://accounts.google.com/o/oauth2"}';
+          }
+          return '{}';
+        },
+        googleBaglan: (_) => const Stream<IzleyiciOlay>.empty(),
+        kes: () async {},
+        hostOlaylari: const Stream<HostOlay>.empty(),
+        platformGirisi: (nonce, {bool sessiz = false}) async =>
+            throw StateError('Masaüstü'),
+        tarayiciAc: (_) async => false,
+      );
+
+      await servis.geriYukle();
+      servis.addListener(() {
+        if (!iceridenGeriYuklendi &&
+            servis.hesap == null &&
+            servis.durum == 'Bağlanıyor…') {
+          iceridenGeriYuklendi = true;
+          unawaited(servis.geriYukle());
+        }
+      });
+
+      await expectLater(servis.girisYap(), throwsA(isA<HesapHatasi>()));
+      await tester.idle();
+      expect(geriYukleDeneme, 2);
+      expect(servis.hesap?.ad, 'Kurtuldu');
+      servis.dispose();
+    },
+  );
 }

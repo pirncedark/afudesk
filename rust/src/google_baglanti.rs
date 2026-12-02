@@ -17,6 +17,13 @@ impl fmt::Debug for Kanit {
         f.write_str("GoogleKaniti([gizli])")
     }
 }
+#[derive(Debug, PartialEq, Eq)]
+pub struct YetkiSonucu {
+    pub karar: Karar,
+    pub ad: String,
+    pub sub: String,
+    pub exp: i64,
+}
 
 pub struct Erisim {
     pub hesap: Dogrulanmis,
@@ -24,6 +31,10 @@ pub struct Erisim {
     pub cihaz: CihazKaydi,
     pub istemciler: Vec<String>,
     kanit: Kanit,
+    #[cfg(test)]
+    test_jwks: Option<String>,
+    #[cfg(test)]
+    test_saat: Option<Arc<std::sync::atomic::AtomicI64>>,
 }
 impl Erisim {
     /// The OAuth transaction must also check its exact random nonce before this
@@ -73,11 +84,46 @@ impl Erisim {
             cihaz,
             istemciler,
             kanit: Kanit(id_token),
+            #[cfg(test)]
+            test_jwks: None,
+            #[cfg(test)]
+            test_saat: None,
         }))
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_icin(
+        id_token: String,
+        dizin: DriveDizin,
+        cihaz: CihazKaydi,
+        istemciler: Vec<String>,
+        jwks: String,
+        saat: Arc<std::sync::atomic::AtomicI64>,
+    ) -> Result<Arc<Self>, DogrulamaHatasi> {
+        let d = Dogrulayici::yeni(istemciler.clone(), &jwks)?;
+        let simdi = saat.load(std::sync::atomic::Ordering::Relaxed);
+        let hesap = d.dogrula(&id_token, simdi)?;
+        Ok(Arc::new(Self {
+            hesap,
+            dizin,
+            cihaz,
+            istemciler,
+            kanit: Kanit(id_token),
+            test_jwks: Some(jwks),
+            test_saat: Some(saat),
+        }))
+    }
+
+    pub fn simdi(&self) -> i64 {
+        #[cfg(test)]
+        if let Some(saat) = &self.test_saat {
+            return saat.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        crate::kod::simdi()
+    }
+
     pub async fn yayinla(&self) -> Result<(), DogrulamaHatasi> {
-        let simdi = crate::kod::simdi();
+        let simdi = self.simdi();
         if self.hesap.gecerlilik_sonu() <= simdi {
             return Err(DogrulamaHatasi);
         }
@@ -93,8 +139,26 @@ impl Erisim {
         kanit: &Kanit,
         uzak: &str,
     ) -> Result<(Karar, String), DogrulamaHatasi> {
+        self.yetki_bilgisi(kanit, uzak)
+            .await
+            .map(|s| (s.karar, s.ad))
+    }
+
+    /// Like `yetki`, also returning the verified peer's subject and expiry so an
+    /// active session can request and validate proof rotation before expiration.
+    pub async fn yetki_bilgisi(
+        &self,
+        kanit: &Kanit,
+        uzak: &str,
+    ) -> Result<YetkiSonucu, DogrulamaHatasi> {
+        #[cfg(test)]
+        let d = match &self.test_jwks {
+            Some(jwks) => Dogrulayici::yeni(self.istemciler.clone(), jwks)?,
+            None => Dogrulayici::google_dan(self.istemciler.clone()).await?,
+        };
+        #[cfg(not(test))]
         let d = Dogrulayici::google_dan(self.istemciler.clone()).await?;
-        let simdi = crate::kod::simdi();
+        let simdi = self.simdi();
         let liste = self.dizin.liste().await?;
         let karsi = d.dogrula_kanit(
             &kanit.0,
@@ -104,31 +168,41 @@ impl Erisim {
             &liste,
         )?;
         if self.hesap.sub() != karsi.sub() {
-            return Ok((Karar::OnaySor, String::new()));
+            return Ok(YetkiSonucu {
+                karar: Karar::OnaySor,
+                ad: String::new(),
+                sub: karsi.sub().to_owned(),
+                exp: karsi.gecerlilik_sonu(),
+            });
         }
         // A removed/disabled local device cannot keep hosting from memory.
+        let simdi = self.simdi();
         if !liste.iter().any(|k| {
             k.host == self.cihaz.host
                 && k.izleyici == self.cihaz.izleyici
                 && k.erisim
-                && k.guncel(self.hesap.sub(), crate::kod::simdi())
+                && k.guncel(self.hesap.sub(), simdi)
         }) {
             return Err(DogrulamaHatasi);
         }
-        let karar = drive_karari(&self.hesap, Ok(&karsi), uzak, &liste, crate::kod::simdi());
+        let karar = drive_karari(&self.hesap, Ok(&karsi), uzak, &liste, simdi);
         let ad = liste
             .iter()
             .find(|k| k.izleyici == uzak)
             .map(|k| k.ad.clone())
             .unwrap_or_default();
-        Ok((karar, ad))
+        Ok(YetkiSonucu {
+            karar,
+            ad,
+            sub: karsi.sub().to_owned(),
+            exp: karsi.gecerlilik_sonu(),
+        })
     }
 
     pub fn kanit(&self) -> Kanit {
         self.kanit.clone()
     }
 }
-
 fn kayitlar() -> &'static RwLock<HashMap<String, Arc<Erisim>>> {
     static K: OnceLock<RwLock<HashMap<String, Arc<Erisim>>>> = OnceLock::new();
     K.get_or_init(Default::default)

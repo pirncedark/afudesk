@@ -273,4 +273,39 @@ void main() {
     expect(metinler, [GercekHesapServisi.sessizYenilemeHatasi]);
     await abone!.cancel();
   });
+
+  test('kanit_yenile olayı arayüze sızmadan kanıt penceresiyle yenilemeyi tetikler', () async {
+    final yenileVerileri = <String>[];
+    final akis = StreamController<IzleyiciOlay>();
+    final s = GercekHesapServisi(
+      islem: (op, data) async {
+        if (op == 'liste') return '[{"id":"ev","ad":"Ev","cevrimici":true}]';
+        if (op == 'yenile') {
+          yenileVerileri.add(data);
+          return '{}';
+        }
+        return op == 'baslat' ? '{"url":"https://accounts.google.com"}' : '{"ad":"Google hesabın"}';
+      },
+      googleBaglan: (_) => akis.stream,
+      kes: () async {},
+      hostOlaylari: const Stream.empty(),
+      platformGirisi: (nonce, {bool sessiz = false}) async => {'idToken': 'x'},
+      tarayiciAc: (_) async => true,
+    );
+    addTearDown(s.dispose);
+    await s.girisYap();
+    final turler = <String>[];
+    StreamSubscription<IzleyiciOlay>? abone;
+    s.oturumAc = (cihaz, ac, {required terminalleBasla}) {
+      abone = ac().listen((o) => turler.add(o.tur));
+    };
+    await s.baglan('ev');
+    akis.add(IzleyiciOlay('kabul', kontrol: true));
+    akis.add(IzleyiciOlay('kanit_yenile'));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(yenileVerileri, ['kanit']);
+    expect(turler, ['kabul']);
+    await akis.close();
+    await abone!.cancel();
+  });
 }

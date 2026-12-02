@@ -184,6 +184,16 @@ impl DriveDizin {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_icin(token: String, sub: String, files: String, upload: String) -> Self {
+        Self {
+            client: crate::google::http_client().unwrap().build().unwrap(),
+            token,
+            sub,
+            files,
+            upload,
+        }
+    }
     async fn dosyalar(&self) -> Result<Vec<Dosya>> {
         let mut out = Vec::new();
         let mut page = String::new();

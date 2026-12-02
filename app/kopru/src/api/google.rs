@@ -332,8 +332,12 @@ fn sessiz_android_mi(k: &KaliciOturum) -> bool {
     k.refresh_token == "android"
 }
 
+fn yenileme_penceresi(son: i64, simdi: i64, pencere: i64) -> bool {
+    son <= simdi.saturating_add(pencere)
+}
+
 fn yenileme_gerekli(son: i64, simdi: i64) -> bool {
-    son <= simdi.saturating_add(300)
+    yenileme_penceresi(son, simdi, 300)
 }
 fn cihaz_durumu_guncelle(
     k: &mut CihazKaydi,
@@ -670,7 +674,8 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
         }
         "yenile" => {
             let g = hesap()?;
-            if yenileme_gerekli(g.hesap.gecerlilik_sonu(), afudesk_core::kod::simdi()) {
+            let pencere = if veri == "kanit" { 900 } else { 300 };
+            if yenileme_penceresi(g.hesap.gecerlilik_sonu(), afudesk_core::kod::simdi(), pencere) {
                 let kalici = KALICI.lock().unwrap().clone();
                 if let Some(k) = kalici {
                     if k.refresh_token == "android" {

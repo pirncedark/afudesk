@@ -51,22 +51,50 @@ struct Kurulum {
 }
 
 #[cfg(windows)]
+const SERVIS_YOLU_PS: &str = r#"
+function Get-SunshineRootDirs([string]$imagePath) {
+    $dirs = @()
+    if ($imagePath) {
+        $expanded = [Environment]::ExpandEnvironmentVariables($imagePath)
+        if ($expanded -match '^"?(.*?)[\\/]tools[\\/]sunshinesvc\.exe"?(?:\s|$)') { $dirs += $Matches[1] }
+        elseif ($expanded -match '^"?(.*?)[\\/]sunshinesvc\.exe"?(?:\s|$)') { $dirs += $Matches[1] }
+    }
+    $dirs += @($env:ProgramW6432, [Environment]::GetFolderPath('ProgramFiles'), [Environment]::GetFolderPath('ProgramFilesX86')) |
+        Where-Object { $_ } |
+        Select-Object -Unique |
+        ForEach-Object { [IO.Path]::Combine($_, 'Sunshine') }
+    return $dirs
+}
+
+function Find-SunshineExe([string]$imagePath) {
+    return Get-SunshineRootDirs $imagePath |
+        ForEach-Object { Get-Item -LiteralPath ([IO.Path]::Combine($_, 'sunshine.exe')) -ErrorAction SilentlyContinue } |
+        Where-Object { -not $_.PSIsContainer } |
+        Select-Object -First 1
+}
+"#;
+
+#[cfg(windows)]
+fn envanter_betigi() -> String {
+    format!(
+        r#"
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+{SERVIS_YOLU_PS}
+$service = Get-CimInstance Win32_Service -Filter "Name='SunshineService' OR Name='SunshineSvc'" -OperationTimeoutSec 3 -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
+$file = Find-SunshineExe $service.PathName
+$gpu = @(Get-CimInstance Win32_VideoController -OperationTimeoutSec 3 -ErrorAction SilentlyContinue | ForEach-Object {{ if ($_.PNPDeviceID) {{ $_.PNPDeviceID }} }})
+$running = $null
+if ($service) {{ $running = $service.State -eq 'Running' }}
+@{{exe=$file.FullName;surum=$file.VersionInfo.ProductVersion;servis=$running;servis_adi=$service.Name;gpu=$gpu}} | ConvertTo-Json -Compress
+"#
+    )
+}
+
+#[cfg(windows)]
 fn kurulum() -> Result<Kurulum, String> {
     use std::os::windows::process::CommandExt;
     // No secrets or user input are passed to this inventory process.
-    let script = r#"
-[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-$service = Get-CimInstance Win32_Service -Filter "Name='SunshineService' OR Name='SunshineSvc'" -OperationTimeoutSec 3 -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
-$dirs = @()
-if ($service.PathName -match '^"?(.*?)[\\/]tools[\\/]sunshinesvc\.exe"?(?:\s|$)') { $dirs += $Matches[1] }
-elseif ($service.PathName -match '^"?(.*?)[\\/]tools[\\/]sunshinesvc\.exe"?(?:\s|$)') { $dirs += $Matches[1] }
-$dirs += @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Sunshine' }
-$file = $dirs | ForEach-Object { Get-Item -LiteralPath (Join-Path $_ 'sunshine.exe') -ErrorAction SilentlyContinue } | Select-Object -First 1
-$gpu = @(Get-CimInstance Win32_VideoController -OperationTimeoutSec 3 -ErrorAction SilentlyContinue | ForEach-Object { if ($_.PNPDeviceID) { $_.PNPDeviceID } })
-$running = $null
-if ($service) { $running = $service.State -eq 'Running' }
-@{exe=$file.FullName;surum=$file.VersionInfo.ProductVersion;servis=$running;servis_adi=$service.Name;gpu=$gpu} | ConvertTo-Json -Compress
-"#;
+    let script = envanter_betigi();
     use std::{io::Read, process::Stdio, time::Instant};
     const SURE_HATASI: &str = "Sunshine denetimi tamamlanamadı, yeniden dene.";
     let son = Instant::now() + Duration::from_secs(8);
@@ -75,7 +103,7 @@ if ($service) { $running = $service.State -eq 'Running' }
             PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
         )
         .creation_flags(0x08000000)
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -309,9 +337,17 @@ fn kurulum_sonucu(sonuc: Result<u32, ()>) -> Result<(), String> {
 }
 
 fn sunshine_kurulu(k: &Kurulum) -> bool {
-    k.exe.is_some() || k.servis.is_some()
+    k.exe.is_some() && k.servis.is_some()
 }
 
+#[cfg(windows)]
+fn hazirlama_betigi(k: &Kurulum) -> (String, u32) {
+    if sunshine_kurulu(k) {
+        (yerel_guncelle_betigi(), 120_000)
+    } else {
+        (kurulum_betigi(), 960_000)
+    }
+}
 const YENIDEN_HAZIRLA: &str = "Oyun yayınını yeniden hazırla.";
 
 fn kimlik_yolu() -> Result<PathBuf, &'static str> {
@@ -398,11 +434,7 @@ pub fn kur() -> Result<(), String> {
         }
     };
     let k = kurulum()?;
-    let (script, zaman_asimi) = if sunshine_kurulu(&k) {
-        (yerel_guncelle_betigi(), 120_000)
-    } else {
-        (kurulum_betigi(), 960_000)
-    };
+    let (script, zaman_asimi) = hazirlama_betigi(&k);
     let path = kimlik_yolu()?;
     let (ad, parola) = (rastgele_hex::<16>(), rastgele_hex::<32>());
     let dosya = format!("AfuDesk-{}.tmp", rastgele_hex::<16>());
@@ -447,21 +479,14 @@ function Find-SunshineService([string]$prefer) {
 }
 
 function Find-SunshineConf([string]$svcName) {
-    $dirs = @()
+    $img = $null
     try {
         $img = (Get-ItemProperty -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Services\' + $svcName) -Name ImagePath -ErrorAction Stop).ImagePath
-        if ($img) {
-            $img = [Environment]::ExpandEnvironmentVariables($img)
-            if ($img -match '^"?(.*?)[\\/]tools[\\/]sunshinesvc\.exe"?(?:\s|$)') { $dirs += $Matches[1] }
-            elseif ($img -match '^"?(.*?)[\\/]sunshinesvc\.exe"?(?:\s|$)') { $dirs += $Matches[1] }
-        }
     } catch { }
-    $dirs += @([Environment]::GetFolderPath('ProgramFiles'), [Environment]::GetFolderPath('ProgramFilesX86')) | Where-Object { $_ } | ForEach-Object { [IO.Path]::Combine($_, 'Sunshine') }
-    $root = $dirs | Where-Object { [IO.File]::Exists([IO.Path]::Combine($_, 'sunshine.exe')) } | Select-Object -First 1
-    if (!$root) { throw 'root' }
-    return [IO.Path]::Combine([IO.Path]::Combine($root, 'config'), 'sunshine.conf')
+    $file = Find-SunshineExe $img
+    if (!$file) { throw 'root' }
+    return [IO.Path]::Combine([IO.Path]::Combine($file.DirectoryName, 'config'), 'sunshine.conf')
 }
-
 function Write-SunshineConfBytes([string]$confPath, [byte[]]$outBytes) {
     $confDir = [IO.Path]::GetDirectoryName($confPath)
     [void][IO.Directory]::CreateDirectory($confDir)
@@ -639,20 +664,21 @@ function Set-SunshineLocal {
 
 #[cfg(windows)]
 fn yerel_guncelle_betigi() -> String {
-    format!("$ErrorActionPreference = 'Stop'\n{SERVIS_VE_CONF_ORTAK_PS}\n{CONF_GUNCELLE_PS}\nexit (Set-SunshineLocal)")
+    format!("$ErrorActionPreference = 'Stop'\n{SERVIS_YOLU_PS}\n{SERVIS_VE_CONF_ORTAK_PS}\n{CONF_GUNCELLE_PS}\nexit (Set-SunshineLocal)")
 }
 
 #[cfg(windows)]
 fn kurulum_betigi() -> String {
     KURULUM_BETIGI
         .replace("@VERSION@", SABIT_SURUM)
+        .replace("@YOL@", SERVIS_YOLU_PS)
         .replace("@ORTAK@", SERVIS_VE_CONF_ORTAK_PS)
         .replace("@CONF_GUNCELLE@", CONF_GUNCELLE_PS)
 }
-
 #[cfg(windows)]
 const KURULUM_BETIGI: &str = r#"
 $ErrorActionPreference = 'Stop'
+@YOL@
 @ORTAK@
 @CONF_GUNCELLE@
 $arch = $env:PROCESSOR_ARCHITEW6432
@@ -689,19 +715,29 @@ try {
     [void][IO.Directory]::CreateDirectory($dir)
     $msi = [IO.Path]::Combine($dir, 'Sunshine.msi')
     [IO.File]::WriteAllBytes($msi, $bytes)
-    $info = [Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = [IO.Path]::Combine([Environment]::SystemDirectory, 'msiexec.exe')
-    $info.Arguments = '/i "' + $msi + '" /qn /norestart'
-    $info.WorkingDirectory = $dir
-    $info.UseShellExecute = $false
-    $process = [Diagnostics.Process]::Start($info)
-    try {
-        if (-not $process.WaitForExit(600000)) {
-            try { $process.Kill() } catch { }
-            throw 'timeout'
-        }
-        if ($process.ExitCode -notin 0,3010) { throw 'install' }
-    } finally { $process.Dispose() }
+    function Invoke-Msi([string]$msiPath, [string]$msiDir, [string]$extraArgs) {
+        $info = [Diagnostics.ProcessStartInfo]::new()
+        $info.FileName = [IO.Path]::Combine([Environment]::SystemDirectory, 'msiexec.exe')
+        $info.Arguments = '/i "' + $msiPath + '" ' + $extraArgs + ' /qn /norestart'
+        $info.WorkingDirectory = $msiDir
+        $info.UseShellExecute = $false
+        $process = [Diagnostics.Process]::Start($info)
+        try {
+            if (-not $process.WaitForExit(600000)) {
+                try { $process.Kill() } catch { }
+                throw 'timeout'
+            }
+            if ($process.ExitCode -notin 0,3010) { throw 'install' }
+        } finally { $process.Dispose() }
+    }
+
+    Invoke-Msi $msi $dir ''
+    $svc = Find-SunshineService ''
+    if (!$svc) {
+        Invoke-Msi $msi $dir 'REINSTALL=ALL REINSTALLMODE=vomus'
+    } else {
+        $svc.Dispose()
+    }
 
     $exitCode = Set-SunshineLocal
 } catch { } finally {
@@ -1158,12 +1194,45 @@ mod tests {
     }
 
     #[test]
-    fn kurulu_yayin_yeniden_kurulmaz() {
+    fn eksik_servis_veya_exe_durumunda_kurulu_sayilmaz() {
         assert!(!sunshine_kurulu(&Kurulum::default()));
         for servis in [true, false] {
-            assert!(sunshine_kurulu(&Kurulum { servis: Some(servis), ..Kurulum::default() }));
+            assert!(!sunshine_kurulu(&Kurulum { servis: Some(servis), ..Kurulum::default() }));
+            assert!(sunshine_kurulu(&Kurulum {
+                exe: Some("sunshine.exe".into()),
+                servis: Some(servis),
+                ..Kurulum::default()
+            }));
         }
-        assert!(sunshine_kurulu(&Kurulum { exe: Some("sunshine.exe".into()), ..Kurulum::default() }));
+        assert!(!sunshine_kurulu(&Kurulum {
+            exe: Some("sunshine.exe".into()),
+            servis: None,
+            ..Kurulum::default()
+        }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hazirlama_eksik_serviste_msi_onarimi_ve_ozel_dizin_yolunu_secer() {
+        let yarim = Kurulum {
+            exe: Some(r"C:\Program Files\Sunshine\sunshine.exe".into()),
+            servis: None,
+            ..Kurulum::default()
+        };
+        let (betik, zaman) = hazirlama_betigi(&yarim);
+        assert_eq!(zaman, 960_000);
+        assert!(betik.contains("REINSTALL=ALL REINSTALLMODE=vomus"));
+        assert!(betik.contains("Set-SunshineLocal"));
+
+        let tam = Kurulum {
+            exe: Some(r"D:\Oyun\Sunshine\sunshine.exe".into()),
+            servis: Some(false),
+            ..Kurulum::default()
+        };
+        let (guncelle, guncelle_zaman) = hazirlama_betigi(&tam);
+        assert_eq!(guncelle_zaman, 120_000);
+        assert!(!guncelle.contains("msiexec.exe"));
+        assert!(guncelle.contains("Set-SunshineLocal"));
     }
 
     #[cfg(windows)]
@@ -1177,6 +1246,7 @@ mod tests {
 
         // 1) Üretilen tüm PowerShell betiklerinin söz dizimi hatasız olmalı.
         for (ad, betik) in [
+            ("envanter", envanter_betigi()),
             ("kurulum", kurulum_betigi()),
             ("yerel_guncelle", yerel_guncelle_betigi()),
         ] {
@@ -1199,6 +1269,45 @@ mod tests {
             );
         }
 
+        // 1b) Kök dizindeki ve tools altındaki sunshinesvc.exe yolları aynı şekilde çözülmeli.
+        let ozel = tempfile::tempdir().unwrap();
+        let kok_dizin = ozel.path().join("Oyun").join("Sunshine");
+        std::fs::create_dir_all(&kok_dizin).unwrap();
+        let ozel_exe = kok_dizin.join("sunshine.exe");
+        std::fs::write(&ozel_exe, b"stub").unwrap();
+        for aday in [
+            format!("\"{}\" --service", kok_dizin.join("sunshinesvc.exe").display()),
+            format!("{}", kok_dizin.join("sunshinesvc.exe").display()),
+            format!("\"{}\"", kok_dizin.join("tools").join("sunshinesvc.exe").display()),
+            format!("{} --service", kok_dizin.join("tools").join("sunshinesvc.exe").display()),
+        ] {
+            let aday_b64 = STANDARD.encode(aday.as_bytes());
+            let komut = format!(
+                "$ErrorActionPreference = 'Stop'\n{SERVIS_YOLU_PS}\n\
+                 $p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{aday_b64}'));\n\
+                 $f = Find-SunshineExe $p;\n\
+                 if (!$f) {{ exit 2 }}\n\
+                 [Console]::Write($f.FullName)"
+            );
+            let kod = STANDARD.encode(
+                komut
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect::<Vec<_>>(),
+            );
+            let out = std::process::Command::new(&ps)
+                .creation_flags(0x08000000)
+                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &kod])
+                .output()
+                .expect("powershell path test");
+            assert!(
+                out.status.success(),
+                "Özel dizin çözülemedi ({aday}): {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let cozulmus = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(Path::new(cozulmus.trim()), ozel_exe.as_path(), "{aday}");
+        }
         let gecici = tempfile::tempdir().unwrap();
         let kok = gecici.path();
         let pc = "origin_web_ui_allowed = pc";

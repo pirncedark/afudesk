@@ -114,8 +114,8 @@ pub enum IzleyiciOlay {
         buyuk: u8,
         kucuk: u8,
     },
+    KanitYenile,
 }
-
 pub struct Izleyici {
     pub olaylar: mpsc::Receiver<IzleyiciOlay>,
     girdi: mpsc::Sender<Girdi>,
@@ -335,10 +335,10 @@ pub async fn baglan_ayarli(
         pano,
         veri_klasoru,
         None,
+        None,
     )
     .await
 }
-
 /// Kayıtlı host'a kod/parola olmadan bağlanır; host yine onay verir. Host bu cihazı
 /// kaldırdıysa ya da kayıt geçersizse kayıt kendiliğinden silinir.
 pub async fn kayitli_baglan(
@@ -367,6 +367,7 @@ pub async fn kayitli_baglan(
         pano,
         Some(veri_klasoru),
         Some(kayit.host_kimlik),
+        None,
     )
     .await
 }
@@ -375,18 +376,24 @@ pub async fn kayitli_baglan(
 /// QUIC authenticates the selected host key before sending the ID token.
 pub async fn google_baglan(g: &crate::google_baglanti::Erisim, host: &str,
     veri: &Path, ad: &str, pano: Option<Box<dyn Pano>>) -> Result<Izleyici> {
-    anyhow::ensure!(g.hesap.gecerlilik_sonu() > kod::simdi(), "Google girişi sona erdi, yeniden giriş yap.");
+    let simdi = g.simdi();
+    anyhow::ensure!(g.hesap.gecerlilik_sonu() > simdi, "Google girişi sona erdi, yeniden giriş yap.");
     let liste = g.dizin.liste().await?;
-    let mut bulunan = liste.iter().filter(|k| k.host == host && k.erisim && k.guncel(g.hesap.sub(),kod::simdi()));
+    let mut bulunan = liste.iter().filter(|k| k.host == host && k.erisim && k.guncel(g.hesap.sub(), simdi));
     let k = bulunan.next().ok_or_else(|| anyhow::anyhow!("Bilgisayara ulaşılamadı, açık olduğunu kontrol et."))?;
     anyhow::ensure!(bulunan.next().is_none(), "Cihaz kaydı doğrulanamadı, yeniden giriş yap.");
     let kimlik = kimlik::yukle_veya_uret(&veri.join(kimlik::IZLEYICI_DOSYASI))?;
     anyhow::ensure!(ag::kimlik_metni(kimlik.kimlik()) == g.cihaz.izleyici, "Cihaz kimliği değişti, yeniden giriş yap.");
     let hedef = ag::hedef_adres(&k.host,&k.adresler,&k.relaylar)?;
+    let google_kimlik = Some(GoogleKimlik {
+        yerel_host: g.cihaz.host.clone(),
+        sub: g.hesap.sub().to_owned(),
+        son_kanit: g.kanit(),
+        son_istek: None,
+    });
     oturum_ac(kurulum_sec(&k.adresler,&k.relaylar),hedef,
-        Kontrol::MerhabaGoogle {kanit:g.kanit(),ad:ad.into()},&k.ad,ad,pano,Some(veri),None).await
+        Kontrol::MerhabaGoogle {kanit:g.kanit(),ad:ad.into()},&k.ad,ad,pano,Some(veri),None,google_kimlik).await
 }
-
 #[allow(clippy::too_many_arguments)]
 async fn oturum_ac(
     kurulum: Kurulum,
@@ -397,6 +404,7 @@ async fn oturum_ac(
     pano: Option<Box<dyn Pano>>,
     veri_klasoru: Option<&Path>,
     kayitli_host: Option<String>,
+    google_kimlik: Option<GoogleKimlik>,
 ) -> Result<Izleyici> {
     let gizli = match veri_klasoru {
         Some(v) => Some(kimlik::yukle_veya_uret(&v.join(kimlik::IZLEYICI_DOSYASI))?.gizli),
@@ -461,6 +469,7 @@ async fn oturum_ac(
         titresim: titresim_tx,
         veri: veri_klasoru.map(Path::to_path_buf),
         kayitli_host,
+        google_kimlik,
     };
     tokio::spawn(gozetmen.calis(c, w, r));
     Ok(Izleyici {
@@ -495,6 +504,12 @@ fn terminal_oturumunu_sifirla(
     nesil.fetch_add(1, Ordering::SeqCst);
     while kuyruk.try_recv().is_ok() {}
 }
+struct GoogleKimlik {
+    yerel_host: String,
+    sub: String,
+    son_kanit: crate::google_baglanti::Kanit,
+    son_istek: Option<std::time::Instant>,
+}
 
 /// Oturumu yürütür; bağlantı koparsa yeniden kurar.
 struct Gozetmen {
@@ -521,8 +536,8 @@ struct Gozetmen {
     veri: Option<PathBuf>,
     /// Kayıtlı bağlantıysa host'un kimliği.
     kayitli_host: Option<String>,
+    google_kimlik: Option<GoogleKimlik>,
 }
-
 /// Yeniden bağlanma denemeleri arasındaki bekleme: 0.5, 1, 2, 4, 5, 5… sn.
 pub fn bekleme(deneme: u32) -> Duration {
     let ms = 500u64.saturating_mul(1 << deneme.saturating_sub(1).min(4));
@@ -813,6 +828,21 @@ impl Gozetmen {
                 _ = saat_olcum.tick() => {
                     let izleyici_ms = unix_ms();
                     if protokol::yaz(w, &Kontrol::SaatSor { izleyici_ms }).await.is_err() { break KOPTU.into(); }
+                    if let Some(gk) = &mut self.google_kimlik {
+                        if let Some(g) = crate::google_baglanti::bul(&gk.yerel_host) {
+                            let yeni = g.kanit();
+                            if g.hesap.sub() == gk.sub
+                                && g.hesap.gecerlilik_sonu() > g.simdi()
+                                && yeni != gk.son_kanit
+                            {
+                                if protokol::yaz(w, &Kontrol::MerhabaGoogle { kanit: yeni.clone(), ad: self.ad.clone() }).await.is_err() {
+                                    break KOPTU.into();
+                                }
+                                gk.son_kanit = yeni;
+                                gk.son_istek = None;
+                            }
+                        }
+                    }
                 }
                 m = gelen_rx.recv() => match m {
                     Some(Kontrol::Kapat(s)) => { *jeton = None; break s }
@@ -861,6 +891,27 @@ impl Gozetmen {
                     Some(Kontrol::Titresim { slot, buyuk, kucuk }) => {
                         let _ = self.titresim.send((buyuk, kucuk));
                         let _ = olay.send(IzleyiciOlay::Titresim { slot, buyuk, kucuk }).await;
+                    }
+                    Some(Kontrol::SaatSor { izleyici_ms }) if izleyici_ms == protokol::KANIT_SOR => {
+                        if let Some(gk) = &mut self.google_kimlik {
+                            if let Some(g) = crate::google_baglanti::bul(&gk.yerel_host) {
+                                if g.hesap.sub() == gk.sub {
+                                    let yeni = g.kanit();
+                                    if yeni != gk.son_kanit && g.hesap.gecerlilik_sonu() > g.simdi() {
+                                        if protokol::yaz(w, &Kontrol::MerhabaGoogle { kanit: yeni.clone(), ad: self.ad.clone() }).await.is_err() {
+                                            break KOPTU.into();
+                                        }
+                                        gk.son_kanit = yeni;
+                                        gk.son_istek = None;
+                                    } else if g.hesap.gecerlilik_sonu() <= g.simdi().saturating_add(900)
+                                        && gk.son_istek.is_none_or(|t| t.elapsed() >= Duration::from_secs(15))
+                                    {
+                                        gk.son_istek = Some(std::time::Instant::now());
+                                        let _ = olay.try_send(IzleyiciOlay::KanitYenile);
+                                    }
+                                }
+                            }
+                        }
                     }
                     Some(_) => {}
                     None => break KOPTU.into(),
