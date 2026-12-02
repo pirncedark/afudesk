@@ -218,4 +218,143 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets(
+    'RustMotor gelen baglanti kapaliyken hata sonrasi hostDurdur KOD_ACIK bayragini sifirlar',
+    (tester) async {
+      final kodAcilan = <bool>[];
+      var durdurSayisi = 0;
+      final akislar = <StreamController<HostOlay>>[];
+      final motor = RustMotor(
+        varsayilanCihazAdi: () => 'TEST-PC',
+        ayarOku: (k) async => k == 'gelenBaglantiHazir' ? 'false' : null,
+        ayarYaz: (_, _) async {},
+        hostKodAcIslemi: ({required acik}) => kodAcilan.add(acik),
+        hostDurdurIslemi: () async {
+          durdurSayisi++;
+        },
+        hostBaslatAkisi: ({required ad, required parola, required upnp}) {
+          final c = StreamController<HostOlay>(sync: true);
+          akislar.add(c);
+          return c.stream;
+        },
+      );
+      await motor.cihazAdiYukle();
+      expect(motor.arkaPlanTercihi, isFalse);
+
+      final abonelik = motor.hostBaslat(ad: 'TEST-PC').listen((_) {});
+      await tester.pump();
+      expect(kodAcilan, [true]);
+
+      akislar.single.add(const HostOlay('hata', metin: 'Ağ bağlantısı bulunamadı.'));
+      await tester.pump();
+      expect(motor.arkaPlanAcik, isFalse);
+
+      await motor.hostDurdur();
+      expect(kodAcilan.last, isFalse);
+      expect(durdurSayisi, 1);
+
+      unawaited(abonelik.cancel());
+      unawaited(akislar.single.close());
+      unawaited(motor.dispose());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'RustMotor Baglanti ver acikken arkaPlanDuraklat sonrasi hostDurdur yeniden deneme kurmaz',
+    (tester) async {
+      var baslatSayisi = 0;
+      final kodAcilan = <bool>[];
+      final akislar = <StreamController<HostOlay>>[];
+      final motor = RustMotor(
+        varsayilanCihazAdi: () => 'TEST-PC',
+        ayarOku: (_) async => null,
+        ayarYaz: (_, _) async {},
+        hostKodAcIslemi: ({required acik}) => kodAcilan.add(acik),
+        hostDurdurIslemi: () async {},
+        hostBaslatAkisi: ({required ad, required parola, required upnp}) {
+          baslatSayisi++;
+          final c = StreamController<HostOlay>(sync: true);
+          akislar.add(c);
+          return c.stream;
+        },
+      );
+
+      final abonelik = motor.hostBaslat(ad: 'TEST-PC').listen((_) {});
+      await tester.pump();
+      expect(baslatSayisi, 1);
+      akislar[0].add(const HostOlay('hazir', kod: 'kod-1', parola: 'p', erisim: 'x'));
+      await tester.pump();
+
+      await motor.arkaPlanDuraklat();
+      expect(motor.arkaPlanAcik, isFalse);
+      expect(motor.arkaPlanTercihi, isTrue);
+
+      unawaited(abonelik.cancel());
+      await motor.hostDurdur();
+      expect(kodAcilan.last, isFalse);
+
+      await tester.pump(const Duration(minutes: 10));
+      expect(baslatSayisi, 1);
+      expect(motor.arkaPlanAcik, isFalse);
+
+      // Duraklatma arkaPlanBaslat ile kalkinca hata sonrasi tekrar planlanabilir.
+      motor.arkaPlanBaslat();
+      await tester.pump();
+      expect(baslatSayisi, 2);
+      akislar[1].add(const HostOlay('hata', metin: 'Ağ bağlantısı bulunamadı.'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 5));
+      expect(baslatSayisi, 3);
+
+      for (final c in akislar) {
+        unawaited(c.close());
+      }
+      unawaited(motor.dispose());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'RustMotor yeniden deneme beklerken arkaPlanTercihi true kalir, gelenBaglantiAyarla(false) ile iptal olur',
+    (tester) async {
+      var baslatSayisi = 0;
+      final depo = <String, String>{};
+      final akislar = <StreamController<HostOlay>>[];
+      final motor = RustMotor(
+        varsayilanCihazAdi: () => 'TEST-PC',
+        ayarOku: (k) async => depo[k],
+        ayarYaz: (k, v) async => depo[k] = v,
+        hostKodAcIslemi: ({required acik}) {},
+        hostDurdurIslemi: () async {},
+        hostBaslatAkisi: ({required ad, required parola, required upnp}) {
+          baslatSayisi++;
+          final c = StreamController<HostOlay>(sync: true);
+          akislar.add(c);
+          return c.stream;
+        },
+      );
+
+      motor.arkaPlanBaslat();
+      await tester.pump();
+      akislar[0].add(const HostOlay('hata', metin: 'Ağ bağlantısı bulunamadı.'));
+      await tester.pump();
+
+      expect(motor.arkaPlanAcik, isFalse);
+      expect(motor.arkaPlanTercihi, isTrue);
+
+      await motor.gelenBaglantiAyarla(false);
+      expect(motor.arkaPlanTercihi, isFalse);
+      expect(depo['gelenBaglantiHazir'], 'false');
+      await tester.pump(const Duration(minutes: 10));
+      expect(baslatSayisi, 1);
+
+      for (final c in akislar) {
+        unawaited(c.close());
+      }
+      unawaited(motor.dispose());
+      await tester.pump();
+    },
+  );
 }

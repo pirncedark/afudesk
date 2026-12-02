@@ -651,7 +651,7 @@ class _AyarlarSayfasiDurum extends State<AyarlarSayfasi> {
                               subtitle: const Text(
                                 'Kayıtlı cihazların kodsuz bağlanmasına izin verir.',
                               ),
-                              value: motor.arkaPlanAcik,
+                              value: motor.arkaPlanTercihi,
                               onChanged: _gelenBaglantiAyarla,
                             ),
                           Padding(

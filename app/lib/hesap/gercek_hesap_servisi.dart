@@ -31,6 +31,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     required Stream<HostOlay> hostOlaylari,
     required this.platformGirisi,
     this.platformIptal,
+    this.platformCikis,
     required this.tarayiciAc,
     this.taniYaz = googleTaniYaz,
     this.kasa,
@@ -95,6 +96,9 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     platformIptal: Platform.isAndroid
         ? () => const MethodChannel('afudesk/google').invokeMethod<void>('iptal')
         : null,
+    platformCikis: Platform.isAndroid
+        ? () => const MethodChannel('afudesk/google').invokeMethod<void>('cikis')
+        : null,
     tarayiciAc: (url) =>
         launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication),
   );
@@ -110,6 +114,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   final void Function()? hostBaslat;
   final Future<Map<String, dynamic>> Function(String nonce, {bool sessiz}) platformGirisi;
   final Future<void> Function()? platformIptal;
+  final Future<void> Function()? platformCikis;
   final Future<bool> Function(String) tarayiciAc;
   final Future<void> Function(GoogleHatasi) taniYaz;
   final OturumKasasi? kasa;
@@ -135,6 +140,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   bool _hostHazir = false, _yenileTekrar = false;
   Future<void>? _geriYukleAdimi;
   int _etkinIslem = 0;
+  int _yenileSirasi = 0;
 
   @override
   Hesap? get hesap => _hesap;
@@ -437,10 +443,13 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     final kesilenGeriYukleme = _geriYukleniyor;
     final yenidenYukle = kesilenGeriYukleme || (_geriYukleme?.isActive ?? false);
     final bekleyenAdim = _geriYukleAdimi;
+    _oturumNesli++;
     if (kesilenGeriYukleme) {
-      _oturumNesli++;
       _geriYukleniyor = false;
     }
+    _yenileSirasi++;
+    _yeniliyor = false;
+    _yenileTekrar = false;
     _duraklatildi = false;
     hostBaslat?.call();
     _geriYukleme?.cancel();
@@ -524,6 +533,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       return;
     }
     _yeniliyor = true;
+    final sira = ++_yenileSirasi;
     final nesil = _oturumNesli;
     try {
       Object? identity;
@@ -533,7 +543,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
         if (!'$err'.contains('android_sessiz')) rethrow;
         identity = await _androidYenile();
       }
-      if (_kapali || nesil != _oturumNesli) return;
+      if (!_oturumGecerli(nesil)) return;
       if (identity is Map && identity['ad'] is String) {
         await _kimligiAl(identity, nesil);
       } else {
@@ -542,23 +552,36 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
         _yayinla();
       }
     } catch (e) {
-      if (_kapali || nesil != _oturumNesli) return;
+      if (!_oturumGecerli(nesil)) return;
       if ('$e'.contains('(G6)') || '$e'.contains('(G7)')) {
+        final cikis = cikisYap();
+        final cikisNesli = _oturumNesli;
         try {
-          await cikisYap();
+          await cikis;
         } catch (_) {
           // Revocation has already happened locally, even if Drive is offline.
         }
-        durum = '$e'.contains('(G7)') ? 'Kaydedilmiş giriş bulunamadı. Yeniden bağlanmak için dokun.' : _yenidenGiris;
+        if (!_kapali &&
+            !_duraklatildi &&
+            _hesap == null &&
+            !_mesgul &&
+            _oturumNesli == cikisNesli) {
+          durum = '$e'.contains('(G7)')
+              ? 'Kaydedilmiş giriş bulunamadı. Yeniden bağlanmak için dokun.'
+              : _yenidenGiris;
+          _yayinla();
+        }
       } else {
         _sessizTekrar();
+        if (!_kapali) _yayinla();
       }
-      if (!_kapali) _yayinla();
     } finally {
-      _yeniliyor = false;
-      if (_yenileTekrar) {
-        _yenileTekrar = false;
-        _hostDurumuYenile();
+      if (_yenileSirasi == sira) {
+        _yeniliyor = false;
+        if (_yenileTekrar) {
+          _yenileTekrar = false;
+          _hostDurumuYenile();
+        }
       }
     }
   }
@@ -752,34 +775,53 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     await kes();
   }
 
+  Future<void> _platformCikis() async {
+    try {
+      if (platformCikis != null) {
+        await platformCikis!();
+      } else if (Platform.isAndroid) {
+        await const MethodChannel('afudesk/google').invokeMethod<void>('cikis');
+      }
+    } catch (_) {}
+  }
+
   @override
   Future<void> cikisYap() async {
-    _oturumNesli++;
+    final nesil = ++_oturumNesli;
     _baglantiNesli++;
     _geriYukleme?.cancel();
     _heartbeat?.cancel();
     _heartbeat = null;
     _hesap = null;
     durum = null;
+    _giden = null;
+    _yayinla();
     try {
       try {
         await _kasada(() async {
-          await kasa?.sil();
+          if (nesil == _oturumNesli) await kasa?.sil();
         });
       } finally {
-        // Local revocation must run even if deleting the encrypted file fails.
-        await _cagir('cikis');
+        try {
+          if (nesil == _oturumNesli) {
+            await _platformCikis();
+          }
+        } finally {
+          if (nesil == _oturumNesli) {
+            await kes();
+          }
+        }
       }
     } finally {
-      await kes();
-      _giden = null;
-      _yayinla();
-      if (Platform.isAndroid) {
-        try {
-          await const MethodChannel(
-            'afudesk/google',
-          ).invokeMethod<void>('cikis');
-        } catch (_) {}
+      try {
+        if (nesil == _oturumNesli) {
+          await _cagir('cikis');
+        }
+      } finally {
+        if (nesil == _oturumNesli) {
+          _giden = null;
+          _yayinla();
+        }
       }
     }
   }

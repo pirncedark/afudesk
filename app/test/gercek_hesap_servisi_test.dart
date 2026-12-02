@@ -1,7 +1,23 @@
 import 'dart:async';
 import 'package:afudesk/hesap/gercek_hesap_servisi.dart';
+import 'package:afudesk/hesap/oturum_kasasi.dart';
 import 'package:afudesk/motor.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _SahteKasa implements OturumKasasi {
+  String? sifreli;
+  @override
+  Future<String?> oku() async => sifreli;
+  @override
+  Future<void> yaz(String veri) async {
+    sifreli = veri;
+  }
+
+  @override
+  Future<void> sil() async {
+    sifreli = null;
+  }
+}
 
 void main() {
   late StreamController<HostOlay> host;
@@ -308,4 +324,189 @@ void main() {
     await akis.close();
     await abone!.cancel();
   });
+
+  test(
+    'G6 cikisinda Drive kaldir surerken yeni girisYap baslarsa eski finally yeni oturumu kesmez ve tokeni silmez',
+    () async {
+      final kasa = _SahteKasa();
+      final h = StreamController<HostOlay>.broadcast(sync: true);
+      final v = StreamController<IzleyiciOlay>();
+      final cikisKapisi = Completer<void>();
+      var kesSayisi = 0;
+      var platformCikisSayisi = 0;
+      var girisNo = 0;
+      var yenileHata = true;
+      final s = GercekHesapServisi(
+        kasa: kasa,
+        islem: (op, _) async {
+          switch (op) {
+            case 'baslat':
+              return '{"url":"https://accounts.google.com/"}';
+            case 'tamamla':
+              girisNo++;
+              return '{"ad":"Google hesabın","oturum":"token-$girisNo"}';
+            case 'liste':
+              return '[{"id":"ev","ad":"Ev","cevrimici":true}]';
+            case 'yenile':
+              if (yenileHata) throw StateError('Google izni sona erdi (G6)');
+              return '{}';
+            case 'cikis':
+              await cikisKapisi.future;
+              return '{}';
+            default:
+              return '{}';
+          }
+        },
+        googleBaglan: (_) => v.stream,
+        kes: () async {
+          kesSayisi++;
+        },
+        platformCikis: () async {
+          platformCikisSayisi++;
+        },
+        hostOlaylari: h.stream,
+        platformGirisi: (nonce, {bool sessiz = false}) async =>
+            throw StateError('Masaüstü'),
+        tarayiciAc: (_) async => true,
+      );
+      addTearDown(() async {
+        s.dispose();
+        await v.close();
+        await h.close();
+      });
+
+      await s.girisYap();
+      expect(kasa.sifreli, 'token-1');
+
+      // Drive kaldir (cikis) beklemedeyken yeni giris + aktif baglanti tamamlanir.
+      h.add(const HostOlay('hazir'));
+      await Future<void>.delayed(Duration.zero);
+      expect(s.hesap, isNull);
+      expect(kasa.sifreli, isNull);
+      expect(kesSayisi, 1);
+      expect(platformCikisSayisi, 1);
+
+      yenileHata = false;
+      await s.girisYap();
+      expect(s.hesap, isNotNull);
+      expect(kasa.sifreli, 'token-2');
+      StreamSubscription<IzleyiciOlay>? abone;
+      s.oturumAc = (_, ac, {required terminalleBasla}) {
+        abone = ac().listen((_) {});
+      };
+      await s.baglan('ev');
+      v.add(IzleyiciOlay('kabul'));
+      await Future<void>.delayed(Duration.zero);
+      expect(s.baglantilar.single.id, 'ev');
+
+      // Eski cikis islemi tamamlaninca yeni oturum, baglanti, kasa ve durum korunur.
+      cikisKapisi.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(kesSayisi, 1);
+      expect(platformCikisSayisi, 1);
+      expect(kasa.sifreli, 'token-2');
+      expect(s.hesap, isNotNull);
+      expect(s.durum, isNull);
+      expect(s.baglantilar.single.id, 'ev');
+      await v.close();
+      await abone!.cancel();
+    },
+  );
+
+  test(
+    'G7 cikisinda Drive kaldir hata ile biterken girisYap ucustaysa durum uzerine yazilmaz ve normal G7 mesaji calisir',
+    () async {
+      final kasa = _SahteKasa();
+      final h = StreamController<HostOlay>.broadcast(sync: true);
+      final cikisKapisi = Completer<void>();
+      final tamamlaKapisi = Completer<void>();
+      var kesSayisi = 0;
+      var platformCikisSayisi = 0;
+      var girisNo = 0;
+      final s = GercekHesapServisi(
+        kasa: kasa,
+        islem: (op, _) async {
+          switch (op) {
+            case 'baslat':
+              return '{"url":"https://accounts.google.com/"}';
+            case 'tamamla':
+              girisNo++;
+              if (girisNo == 2) await tamamlaKapisi.future;
+              return '{"ad":"Google hesabın","oturum":"token-$girisNo"}';
+            case 'yenile':
+              throw StateError('Kayit yok (G7)');
+            case 'cikis':
+              await cikisKapisi.future;
+              throw StateError('Drive offline');
+            default:
+              return '{}';
+          }
+        },
+        googleBaglan: (_) => const Stream.empty(),
+        kes: () async {
+          kesSayisi++;
+        },
+        platformCikis: () async {
+          platformCikisSayisi++;
+        },
+        hostOlaylari: h.stream,
+        platformGirisi: (nonce, {bool sessiz = false}) async =>
+            throw StateError('Masaüstü'),
+        tarayiciAc: (_) async => true,
+      );
+      addTearDown(() async {
+        s.dispose();
+        await h.close();
+      });
+
+      await s.girisYap();
+      h.add(const HostOlay('hazir'));
+      await Future<void>.delayed(Duration.zero);
+
+      final yeniGiris = s.girisYap();
+      await Future<void>.delayed(Duration.zero);
+      cikisKapisi.complete();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(kesSayisi, 1);
+      expect(platformCikisSayisi, 1);
+      expect(s.durum, isNull);
+
+      tamamlaKapisi.complete();
+      await yeniGiris;
+      expect(s.hesap, isNotNull);
+      expect(kasa.sifreli, 'token-2');
+      expect(s.durum, isNull);
+
+      // Yalniz normal (yaris olmayan) G7 cikisinda yeniden giris mesaji atanir.
+      final h2 = StreamController<HostOlay>.broadcast(sync: true);
+      final s2 = GercekHesapServisi(
+        kasa: _SahteKasa(),
+        islem: (op, _) async {
+          if (op == 'baslat') return '{"url":"https://accounts.google.com/"}';
+          if (op == 'tamamla') return '{"ad":"Google hesabın","oturum":"t"}';
+          if (op == 'yenile') throw StateError('Kayit yok (G7)');
+          return '{}';
+        },
+        googleBaglan: (_) => const Stream.empty(),
+        kes: () async {},
+        hostOlaylari: h2.stream,
+        platformGirisi: (nonce, {bool sessiz = false}) async =>
+            throw StateError('Masaüstü'),
+        tarayiciAc: (_) async => true,
+      );
+      addTearDown(() async {
+        s2.dispose();
+        await h2.close();
+      });
+      await s2.girisYap();
+      h2.add(const HostOlay('hazir'));
+      await Future<void>.delayed(Duration.zero);
+      expect(s2.hesap, isNull);
+      expect(
+        s2.durum,
+        'Kaydedilmiş giriş bulunamadı. Yeniden bağlanmak için dokun.',
+      );
+    },
+  );
 }

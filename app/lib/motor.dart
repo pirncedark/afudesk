@@ -149,6 +149,9 @@ abstract class Motor {
   /// Masaüstünde arka planda kayıtlı cihaz bağlantıları dinleniyor mu?
   bool get arkaPlanAcik;
 
+  /// "Gelen bağlantılara hazır ol" kullanıcı tercihi (yeniden deneme beklerken de true).
+  bool get arkaPlanTercihi;
+
   /// Uygulama açıkken arka planda dinle: kayıtlı cihazlar kod olmadan (onayla) bağlanabilir.
   void arkaPlanBaslat();
 
@@ -334,6 +337,7 @@ class RustMotor implements Motor {
   bool _arkaPlan = false;
   bool _arkaPlanTercihi = true;
   bool _kodEkraniAcik = false;
+  bool _duraklatildi = false;
   int _hostNesli = 0;
   String _sonHostParola = '';
   bool _sonHostUpnp = true;
@@ -345,6 +349,9 @@ class RustMotor implements Motor {
   @override
   bool get arkaPlanAcik => _arkaPlan && _arkaPlanTercihi;
 
+  @override
+  bool get arkaPlanTercihi => _arkaPlanTercihi;
+
   void _yenidenDenemeIptal() {
     _hostTekrar?.cancel();
     _hostTekrar = null;
@@ -354,6 +361,7 @@ class RustMotor implements Motor {
   void _hostTekrarPlanla() {
     if (!_arkaPlanTercihi ||
         _arkaPlan ||
+        _duraklatildi ||
         _hostOlay.isClosed ||
         !baglantiVerilebilir) {
       return;
@@ -363,7 +371,12 @@ class RustMotor implements Motor {
     if (_hostDeneme < 6) _hostDeneme++;
     _hostTekrar = Timer(sure, () {
       _hostTekrar = null;
-      if (!_arkaPlanTercihi || _arkaPlan || _hostOlay.isClosed) return;
+      if (!_arkaPlanTercihi ||
+          _arkaPlan ||
+          _duraklatildi ||
+          _hostOlay.isClosed) {
+        return;
+      }
       _hostBaslatIc(tekrar: true);
     });
   }
@@ -372,7 +385,10 @@ class RustMotor implements Motor {
   Future<void> dispose() async {
     _yenidenDenemeIptal();
     final hostCalisiyordu = _arkaPlan;
+    final kodAcikti = _kodEkraniAcik;
     _arkaPlan = false;
+    _kodEkraniAcik = false;
+    _duraklatildi = false;
     _sonHazir = null;
     _bagli = null;
     final abonelik = _hostAbonelik;
@@ -386,8 +402,9 @@ class RustMotor implements Motor {
         await _hostDurdurUcus;
       } catch (_) {}
     }
-    // Yalnız bu motor host başlattıysa: Rust host + UPnP açık kalmasın.
-    if (hostCalisiyordu) await _hostDurdurIslemi();
+    // Yalnız bu motor host veya kod ekranını başlattıysa: Rust host + KOD_ACIK açık kalmasın.
+    if (kodAcikti) _hostKodAcIslemi(acik: false);
+    if (hostCalisiyordu || kodAcikti) await _hostDurdurIslemi();
   }
 
   @override
@@ -476,6 +493,7 @@ class RustMotor implements Motor {
   @override
   void arkaPlanBaslat() {
     if (!_arkaPlanTercihi || _arkaPlan) return;
+    _duraklatildi = false;
     _yenidenDenemeIptal();
     _hostBaslatIc();
   }
@@ -484,6 +502,7 @@ class RustMotor implements Motor {
     _yenidenDenemeIptal();
     final calisiyordu = _arkaPlan || _kodEkraniAcik;
     if (!tercihiKoru) _arkaPlanTercihi = false;
+    _duraklatildi = tercihiKoru;
     _arkaPlan = false;
     _sonHazir = null;
     _bagli = null;
@@ -522,6 +541,7 @@ class RustMotor implements Motor {
   @override
   Future<void> gelenBaglantiAyarla(bool acik) {
     _arkaPlanTercihi = acik;
+    if (acik) _duraklatildi = false;
     final sonuc = _tercihSirasi.then((_) async {
       if (_arkaPlanTercihi != acik) return;
       try {
@@ -529,6 +549,7 @@ class RustMotor implements Motor {
       } catch (_) {}
       if (_arkaPlanTercihi != acik) return;
       if (acik) {
+        if (_duraklatildi) return;
         _yenidenDenemeIptal();
         _hostBaslatIc();
       } else {
@@ -546,6 +567,7 @@ class RustMotor implements Motor {
     bool upnp = true,
     bool yeniKod = false,
   }) async* {
+    _duraklatildi = false;
     _kodEkraniAcik = true;
     final yeniden = yeniKod || parola != _sonHostParola || upnp != _sonHostUpnp;
     _hostBaslatIc(ad: ad, parola: parola, upnp: upnp, sifirla: yeniden);
@@ -574,13 +596,16 @@ class RustMotor implements Motor {
   Future<void> hostKes() => _hostKesIslemi();
   @override
   Future<void> hostDurdur() async {
-    _kodEkraniAcik = false;
     if (!_arkaPlanTercihi) {
       await arkaPlanDurdur();
       return;
     }
+    _kodEkraniAcik = false;
     _hostKodAcIslemi(acik: false);
-    if (!_arkaPlan && _hostTekrar == null && !_hostOlay.isClosed) {
+    if (!_arkaPlan &&
+        !_duraklatildi &&
+        _hostTekrar == null &&
+        !_hostOlay.isClosed) {
       _hostTekrarPlanla();
     }
   }

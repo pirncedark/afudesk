@@ -59,6 +59,9 @@ class SahteMotor implements Motor {
   bool get arkaPlanAcik => _arkaPlanAcik && _arkaPlanTercihi;
 
   @override
+  bool get arkaPlanTercihi => _arkaPlanTercihi;
+
+  @override
   void arkaPlanBaslat() {
     if (!_arkaPlanTercihi) return;
     _arkaPlanAcik = true;

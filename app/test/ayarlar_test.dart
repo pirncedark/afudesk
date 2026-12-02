@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:afudesk/guncelleme.dart';
 import 'package:afudesk/aktif_sayac.dart';
 import 'package:afudesk/main.dart';
+import 'package:afudesk/motor.dart';
 import 'package:afudesk/sayfalar/ayarlar.dart';
 import 'package:afudesk/sayfalar/baglanti_ver.dart';
 import 'package:flutter/material.dart';
@@ -263,6 +266,74 @@ void main() {
         motor.cagrilar.where((c) => c == 'arkaPlanDurdur').length,
         greaterThan(oncekiDurdurSayisi),
       );
+    },
+  );
+
+  testWidgets(
+    'yeniden deneme beklerken Gelen baglantilara hazir ol anahtari tercih durumunu gosterir ve kapatinca iptal eder',
+    (t) async {
+      var baslatSayisi = 0;
+      final depo = <String, String>{};
+      final akislar = <StreamController<HostOlay>>[];
+      final motor = RustMotor(
+        varsayilanCihazAdi: () => 'TEST-PC',
+        ayarOku: (k) async => depo[k],
+        ayarYaz: (k, v) async => depo[k] = v,
+        hostKodAcIslemi: ({required acik}) {},
+        hostDurdurIslemi: () async {},
+        hostBaslatAkisi: ({required ad, required parola, required upnp}) {
+          baslatSayisi++;
+          final c = StreamController<HostOlay>(sync: true);
+          akislar.add(c);
+          return c.stream;
+        },
+      );
+      addTearDown(() async {
+        for (final c in akislar) {
+          unawaited(c.close());
+        }
+        await motor.dispose();
+      });
+
+      motor.arkaPlanBaslat();
+      await t.pump();
+      akislar[0].add(const HostOlay('hata', metin: 'Ağ bağlantısı bulunamadı.'));
+      await t.pump();
+      expect(motor.arkaPlanAcik, isFalse);
+      expect(motor.arkaPlanTercihi, isTrue);
+
+      await t.pumpWidget(
+        MaterialApp(
+          home: AyarlarSayfasi(
+            servis: AyarlarGuncelleyici(),
+            motor: motor,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.scrollUntilVisible(find.byKey(const Key('ayarlar_gelismis')), 200);
+      await t.ensureVisible(find.byKey(const Key('ayarlar_gelismis')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('ayarlar_gelismis')));
+      await t.pumpAndSettle();
+      await t.scrollUntilVisible(
+        find.byKey(const Key('ayarlar_gelen_baglanti')),
+        200,
+      );
+      await t.ensureVisible(find.byKey(const Key('ayarlar_gelen_baglanti')));
+      await t.pumpAndSettle();
+
+      final anahtar = find.byKey(const Key('ayarlar_gelen_baglanti'));
+      expect(t.widget<SwitchListTile>(anahtar).value, isTrue);
+
+      await t.tap(anahtar);
+      await t.pumpAndSettle();
+      expect(t.widget<SwitchListTile>(anahtar).value, isFalse);
+      expect(motor.arkaPlanTercihi, isFalse);
+      expect(depo['gelenBaglantiHazir'], 'false');
+
+      await t.pump(const Duration(minutes: 10));
+      expect(baslatSayisi, 1);
     },
   );
 }
