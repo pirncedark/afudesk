@@ -38,5 +38,8 @@
 2026-12-02 · AfuDesk 11. tur Rust/köprü bulguları (ISLEM kilidi dışı OAuth kod_bekle+iptal, IZLEYICI_NESLI ve akış çıkışı temizliği) düzeltildi · feature/game-mode (kopru 48/48, rust entegrasyon 22/22, android cargo check ok)
 2026-12-02 · AfuDesk 12. tur Dart/Android bulguları (1-4) düzeltildi. Çıkışta kasa sırası, host durunca cihaz listesinin güncellenmesi, Android çıkışını yeniden deneme ve klavye yön tuşları. Flutter 89/89, analyze temiz, Kotlin derlendi.
 2026-12-02 · AfuDesk 12. tur Rust/köprü bulguları (1-3) düzeltildi (izleyici nesli+take aynı kilitte, oyun kolu izni oturuma ait/nesil kontrollü, Google tamamla kayıt öncesi MOTOR_NESLI kontrolü) · feature/game-mode (kopru 51/51, cargo check ok)
+2026-12-02 · Çevrimdışı kök neden: yerel derleme Google env'siz (G2); env kaydedildi, Google'lı derleme açıldı, giriş geri geldi
+2026-12-02 · 12. tur 7/7 düzeltildi (cf824b9, 9795344); tasarım+motion görevi hazır, 13. tur 3 Ara 00:14 Codex'e zamanlandı
 2026-12-03 · Bağlanma ve oturum kartlarına altın halka ve hareketi azaltma desteği eklendi; Flutter 3.44.9 analiz temiz, 336 test geçti (3c45473 / 2750654).
 2026-12-03 | AfuDesk 1.10.25 release notes ready; versionCode 39, v1.10.25 release pipeline.
+2026-12-03 | Android Google sign-in restored to the native registered-account picker; root cause bd2dcad moved Android to browser PKCE.

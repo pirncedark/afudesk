@@ -6,7 +6,25 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
-import androidx.browser.customtabs.CustomTabsIntent
+import android.accounts.Account
+import android.os.CancellationSignal
+import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
+import androidx.credentials.CredentialManagerCallback
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetCredentialResponse
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
+import com.google.android.gms.common.api.ApiException
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -24,6 +42,8 @@ import javax.net.ssl.HttpsURLConnection
  * hesap veya onaysız bağlantı sayılmaz; yalnızca Android refresh_token
  * GoogleGuvenliDepo (AndroidKeyStore AES-GCM) içinde saklanır ve tokenlar loglanmaz. */
 class GoogleHesap(private val activity: FlutterActivity) {
+    private class SilentResolutionRequired : Exception()
+
     private data class PendingAuth(
         val generation: Long,
         val clientId: String,
@@ -42,6 +62,8 @@ class GoogleHesap(private val activity: FlutterActivity) {
     }
 
     private val depo = GoogleGuvenliDepo(activity)
+    private val manager = CredentialManager.create(activity)
+    private val mainExecutor = ContextCompat.getMainExecutor(activity)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newCachedThreadPool()
     private val secureRandom = SecureRandom()
@@ -80,64 +102,18 @@ class GoogleHesap(private val activity: FlutterActivity) {
                         fail(result, code = "G2")
                         return
                     }
-                    if (sessiz) {
-                        val refreshToken = try {
-                            readRefreshToken()
-                        } catch (e: Exception) {
-                            fail(result, e)
+                    when (googleGirisYolu(sessiz)) {
+                        GoogleGirisYolu.YEREL_SESSIZ -> {
+                            inFlightResult = result
+                            inFlightSilent = true
+                            yerelGiris(requestGeneration, nonce, true, result)
                             return
                         }
-                        if (refreshToken == null) {
-                            fail(result, code = "G7")
-                            return
+                        GoogleGirisYolu.YEREL_HESAP_SECICI -> {
+                            inFlightResult = result
+                            inFlightSilent = false
+                            yerelGiris(requestGeneration, nonce, false, result)
                         }
-                        inFlightResult = result
-                        inFlightSilent = true
-                        executor.execute { refreshSession(requestGeneration, clientId, refreshToken, result) }
-                        return
-                    }
-                    val prefix = clientId.removeSuffix(".apps.googleusercontent.com")
-                    val redirectScheme = "com.googleusercontent.apps.$prefix"
-                    val redirectUri = "$redirectScheme:/oauth2redirect"
-                    val codeVerifier = randomBase64Url(32)
-                    val state = randomBase64Url(32)
-                    val codeChallenge = Base64.encodeToString(
-                        MessageDigest.getInstance("SHA-256").digest(codeVerifier.toByteArray(Charsets.US_ASCII)),
-                        Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
-                    )
-                    val authUri = Uri.parse("https://accounts.google.com/o/oauth2/v2/auth")
-                        .buildUpon()
-                        .appendQueryParameter("client_id", clientId)
-                        .appendQueryParameter("redirect_uri", redirectUri)
-                        .appendQueryParameter("response_type", "code")
-                        .appendQueryParameter(
-                            "scope",
-                            "openid email profile https://www.googleapis.com/auth/drive.appdata"
-                        )
-                        .appendQueryParameter("state", state)
-                        .appendQueryParameter("nonce", nonce)
-                        .appendQueryParameter("code_challenge", codeChallenge)
-                        .appendQueryParameter("code_challenge_method", "S256")
-                        .appendQueryParameter("access_type", "offline")
-                        .appendQueryParameter("prompt", "consent")
-                        .build()
-
-                    val auth = PendingAuth(
-                        generation = requestGeneration,
-                        clientId = clientId,
-                        redirectScheme = redirectScheme,
-                        redirectUri = redirectUri,
-                        codeVerifier = codeVerifier,
-                        state = state,
-                        startedAtMs = SystemClock.elapsedRealtime(),
-                        result = result
-                    )
-                    pending = auth
-                    try {
-                        CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(activity, authUri)
-                    } catch (e: Exception) {
-                        if (pending === auth) pending = null
-                        fail(result, e, "G2")
                     }
                 }
                 "iptal" -> {
@@ -158,6 +134,102 @@ class GoogleHesap(private val activity: FlutterActivity) {
             cancelActive("G9")
             if (!ayniSonuc) fail(result, e)
         }
+    }
+
+    /** Android login stays in Google Play services: Credential Manager shows the device accounts. */
+    private fun yerelGiris(requestGeneration: Long, nonce: String, sessiz: Boolean, result: MethodChannel.Result) {
+        try {
+            val webClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID
+            require(webClientId.endsWith(".apps.googleusercontent.com"))
+            val option = if (sessiz) GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(true)
+                .setServerClientId(webClientId)
+                .setAutoSelectEnabled(true)
+                .setNonce(nonce)
+                .build()
+            else GetSignInWithGoogleOption.Builder(webClientId).setNonce(nonce).build()
+            val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
+            val signal = CancellationSignal()
+            pendingSignal = signal
+            manager.getCredentialAsync(activity, request, signal, mainExecutor,
+                object : CredentialManagerCallback<GetCredentialResponse, GetCredentialException> {
+                    override fun onResult(response: GetCredentialResponse) {
+                        if (generation != requestGeneration) return
+                        pendingSignal = null
+                        try {
+                            val credential = response.credential
+                            check(credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)
+                            val google = GoogleIdTokenCredential.createFrom(credential.data)
+                            pendingNativeResult = result
+                            pendingNativeToken = google.idToken
+                            pendingNativeGeneration = requestGeneration
+                            val auth = AuthorizationRequest.builder()
+                                .setAccount(Account(google.id, "com.google"))
+                                .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/drive.appdata"), Scope("openid")))
+                                .build()
+                            Identity.getAuthorizationClient(activity).authorize(auth)
+                                .addOnSuccessListener { value ->
+                                    if (generation != requestGeneration) return@addOnSuccessListener
+                                    try {
+                                        if (value.hasResolution()) {
+                                            if (sessiz) nativeFailed(SilentResolutionRequired())
+                                            else activity.startIntentSenderForResult(requireNotNull(value.pendingIntent).intentSender, 805, null, 0, 0, 0)
+                                        } else nativeAuthorized(value)
+                                    } catch (e: Exception) { nativeFailed(e) }
+                                }
+                                .addOnFailureListener { e -> if (generation == requestGeneration) nativeFailed(e) }
+                        } catch (e: Exception) { nativeFailed(e) }
+                    }
+                    override fun onError(e: GetCredentialException) {
+                        if (generation == requestGeneration) {
+                            pendingSignal = null
+                            inFlightResult = null
+                            inFlightSilent = false
+                            fail(result, e, if (sessiz) "G6" else "G9")
+                        }
+                    }
+                })
+        } catch (e: Exception) { nativeFailed(e) }
+    }
+
+    private var pendingSignal: CancellationSignal? = null
+    private var pendingNativeResult: MethodChannel.Result? = null
+    private var pendingNativeToken: String? = null
+    private var pendingNativeGeneration = 0L
+
+    fun onActivityResult(requestCode: Int, data: Intent?) {
+        if (requestCode != 805 || pendingNativeResult == null) return
+        try {
+            check(generation == pendingNativeGeneration)
+            nativeAuthorized(Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data))
+        } catch (e: Exception) { nativeFailed(e) }
+    }
+
+    private fun nativeAuthorized(value: AuthorizationResult) {
+        val result = pendingNativeResult ?: return
+        try {
+            check(generation == pendingNativeGeneration)
+            check(value.grantedScopes.any { it == "https://www.googleapis.com/auth/drive.appdata" })
+            val access = requireNotNull(value.accessToken).also { check(it.isNotEmpty()) }
+            val id = requireNotNull(pendingNativeToken)
+            pendingNativeResult = null; pendingNativeToken = null
+            inFlightResult = null; inFlightSilent = false
+            result.success(mapOf("idToken" to id, "accessToken" to access))
+        } catch (e: Exception) { nativeFailed(e) }
+    }
+
+    private fun nativeFailed(e: Exception? = null) {
+        val result = pendingNativeResult ?: inFlightResult ?: return
+        val silent = inFlightSilent
+        pendingNativeResult = null; pendingNativeToken = null
+        pendingSignal = null
+        inFlightResult = null; inFlightSilent = false
+        fail(result, e, when {
+            e is GetCredentialCancellationException -> "G1"
+            e is SilentResolutionRequired || e is NoCredentialException && silent -> "G6"
+            e is IllegalArgumentException -> "G2"
+            else -> "G3"
+        })
     }
 
     fun onNewIntent(intent: Intent?): Boolean {
@@ -512,6 +584,10 @@ class GoogleHesap(private val activity: FlutterActivity) {
     private fun cancelActive(code: String) {
         generation++
         cancelResumeCheck()
+        pendingSignal?.cancel()
+        pendingSignal = null
+        pendingNativeResult = null
+        pendingNativeToken = null
         val activePending = pending
         pending = null
         val activeInFlight = inFlightResult
@@ -529,7 +605,14 @@ class GoogleHesap(private val activity: FlutterActivity) {
         code: String = "G9",
         status: Int? = null
     ) {
-        val mapped = if (e is IOException && code == "G9") "G5" else code
+        val apiStatus = (e as? ApiException)?.statusCode
+        val mapped = when {
+            e is GetCredentialCancellationException || apiStatus == 16 || apiStatus == 12501 -> "G1"
+            e is NoCredentialException && code == "G9" -> "G6"
+            apiStatus == 10 || apiStatus == 12500 -> "G2"
+            apiStatus == 7 || e is IOException -> "G5"
+            else -> code
+        }
         // Never pass a token, raw Intent, account, or response to Dart/logcat.
         val message = (e?.message ?: "")
             .replace(Regex("(?:id_token|access_token|refresh_token|client_secret|token|secret|nonce|authorization|code_verifier|code)\\s*[:=]\\s*\\S+", RegexOption.IGNORE_CASE), "[gizli]")
@@ -542,7 +625,7 @@ class GoogleHesap(private val activity: FlutterActivity) {
             mapOf(
                 "exception" to (e?.javaClass?.simpleName ?: "GoogleError"),
                 "message" to message,
-                "status" to status
+                "status" to (status ?: apiStatus)
             )
         )
     }
