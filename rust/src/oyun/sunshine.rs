@@ -350,10 +350,31 @@ fn hazirlama_betigi(k: &Kurulum) -> (String, u32) {
 }
 const YENIDEN_HAZIRLA: &str = "Oyun yayınını yeniden hazırla.";
 
-fn kimlik_yolu() -> Result<PathBuf, &'static str> {
+fn veri_dizini() -> Result<PathBuf, &'static str> {
     dirs::data_local_dir()
-        .map(|p| p.join("AfuDesk").join("sunshine.dpapi"))
+        .map(|p| p.join("AfuDesk"))
         .ok_or(YENIDEN_HAZIRLA)
+}
+
+fn kimlik_yolu() -> Result<PathBuf, &'static str> {
+    Ok(veri_dizini()?.join("sunshine.dpapi"))
+}
+
+#[cfg(windows)]
+fn gecici_kimlik_yolu() -> Result<PathBuf, &'static str> {
+    Ok(veri_dizini()?.join(format!("AfuDesk-{}.tmp", rastgele_hex::<16>())))
+}
+
+#[cfg(windows)]
+fn yol_utf16_b64(yol: &Path) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::os::windows::ffi::OsStrExt;
+    let bytes: Vec<u8> = yol
+        .as_os_str()
+        .encode_wide()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    STANDARD.encode(bytes)
 }
 
 #[cfg(windows)]
@@ -382,10 +403,14 @@ fn kimlik_oku() -> Result<(String, String), &'static str> {
 
 // The unelevated helper owns a delete-on-close handle. EOF on the pipe (also
 // on cancellation or parent death) releases it. The protected DACL applies
-// at CreateNew, before any bytes exist. Both processes resolve Windows Temp.
+// at CreateNew, before any bytes exist. Both processes open the exact path under
+// %LOCALAPPDATA%\AfuDesk passed from Rust as UTF-16LE Base64.
 #[cfg(windows)]
-fn gecici_kimlik(ad: &str, parola: &str, dosya: &str) -> Result<std::process::Child, &'static str> {
+fn gecici_kimlik(ad: &str, parola: &str, yol: &Path) -> Result<std::process::Child, &'static str> {
     use std::{io::{BufRead, BufReader, Write}, os::windows::process::CommandExt, process::{Command, Stdio}};
+    if let Some(dizin) = yol.parent() {
+        std::fs::create_dir_all(dizin).map_err(|_| YENIDEN_HAZIRLA)?;
+    }
     let script = r#"
 $ErrorActionPreference = 'Stop'
 $s = [Security.AccessControl.FileSecurity]::new()
@@ -394,7 +419,7 @@ foreach ($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $id = [Security.Principal.SecurityIdentifier]::new($sid)
     $s.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($id,'FullControl','Allow'))
 }
-$p = [IO.Path]::Combine([Environment]::GetFolderPath('Windows'),'Temp','@FILE@')
+$p = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('@PATH_B64@'))
 $f = [IO.FileStream]::new($p,'CreateNew',[Security.AccessControl.FileSystemRights]::FullControl,'Read, Delete',4096,'DeleteOnClose',$s)
 try {
     $bytes = [Text.Encoding]::ASCII.GetBytes([Console]::ReadLine())
@@ -403,7 +428,7 @@ try {
     [Console]::WriteLine('READY')
     [void][Console]::ReadLine()
 } finally { $f.Dispose() }
-"#.replace("@FILE@", dosya);
+"#.replace("@PATH_B64@", &yol_utf16_b64(yol));
     let mut child = Command::new(PathBuf::from(std::env::var_os("SystemRoot").ok_or(YENIDEN_HAZIRLA)?)
             .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
         .creation_flags(0x08000000)
@@ -437,9 +462,9 @@ pub fn kur() -> Result<(), String> {
     let (script, zaman_asimi) = hazirlama_betigi(&k);
     let path = kimlik_yolu()?;
     let (ad, parola) = (rastgele_hex::<16>(), rastgele_hex::<32>());
-    let dosya = format!("AfuDesk-{}.tmp", rastgele_hex::<16>());
-    let mut aktarim = gecici_kimlik(&ad, &parola, &dosya)?;
-    let script = script.replace("@FILE@", &dosya);
+    let gecici_yol = gecici_kimlik_yolu()?;
+    let mut aktarim = gecici_kimlik(&ad, &parola, &gecici_yol)?;
+    let script = script.replace("@PATH_B64@", &yol_utf16_b64(&gecici_yol));
     let kod = STANDARD.encode(
         script
             .encode_utf16()
@@ -452,6 +477,7 @@ pub fn kur() -> Result<(), String> {
         zaman_asimi,
     ));
     let _ = aktarim.wait(); // closes stdin, releasing the temporary file
+    let _ = std::fs::remove_file(&gecici_yol);
     sonuc?;
     crate::google_depo::yaz(&path, format!("{ad}:{parola}").as_bytes())
         .map_err(|_| YENIDEN_HAZIRLA.to_owned())
@@ -639,12 +665,18 @@ function Set-SunshineLocal {
         } catch { return 25 }
         Stop-SunshineService $svc
         try {
-            $file = [IO.Path]::Combine([Environment]::GetFolderPath('Windows'),'Temp','@FILE@')
+            $file = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('@PATH_B64@'))
+            if ([IO.File]::Exists($file) -and (([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                throw 'reparse'
+            }
             $stream = $null
             try {
                 $stream = [IO.File]::Open($file,'Open','Read','ReadWrite, Delete')
                 $reader = [IO.StreamReader]::new($stream)
                 $pair = $reader.ReadToEnd()
+                $stream.Dispose()
+                $stream = $null
+                try { if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) } } catch { }
                 if ($pair -cnotmatch '\A([0-9a-f]{32}):([0-9a-f]{64})\z') { throw 'credentials' }
                 $root = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($confPath))
                 Push-Location -LiteralPath $root
@@ -1015,6 +1047,7 @@ mod tests {
     fn kimlik_dpapi_ile_saklanir_ve_gecici_dosya_kapaninca_silinir() {
         use std::os::windows::fs::OpenOptionsExt;
         use std::io::Read;
+        use std::os::windows::process::CommandExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sunshine.dpapi");
         let ad = rastgele_hex::<16>();
@@ -1028,9 +1061,30 @@ mod tests {
         assert!(kimlik_ac(&path).is_err());
         crate::google_depo::yaz(&path, b"kisa:bicim").unwrap();
         assert!(kimlik_ac(&path).is_err());
-        let dosya = format!("AfuDesk-{}.tmp", rastgele_hex::<16>());
-        let tmp = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("Temp").join(&dosya);
-        let mut aktarim = gecici_kimlik(&ad, &parola, &dosya).unwrap();
+        let tmp = gecici_kimlik_yolu().unwrap();
+        assert_eq!(tmp.parent(), Some(veri_dizini().unwrap().as_path()));
+        assert_ne!(tmp.parent(), Some(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("Temp").as_path()));
+        let mut aktarim = gecici_kimlik(&ad, &parola, &tmp).unwrap();
+        let ps = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let acl_out = std::process::Command::new(&ps)
+            .creation_flags(0x08000000)
+            .args([
+                "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+                &format!(
+                    "$p = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{}')); \
+                     $acl = Get-Acl -LiteralPath $p; \
+                     if (-not $acl.AreAccessRulesProtected) {{ exit 2 }}; \
+                     $cur = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
+                     $sids = @($acl.Access | ForEach-Object {{ $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }}) | Sort-Object -Unique; \
+                     $beklenen = @($cur, 'S-1-5-18', 'S-1-5-32-544') | Sort-Object -Unique; \
+                     if (($sids -join ',') -ne ($beklenen -join ',')) {{ Write-Error ($sids -join ','); exit 3 }}",
+                    yol_utf16_b64(&tmp)
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(acl_out.status.success(), "ACL beklenenden farklı: {}", String::from_utf8_lossy(&acl_out.stderr));
         let mut okunan = String::new();
         std::fs::OpenOptions::new().read(true).share_mode(7).open(&tmp).unwrap()
             .read_to_string(&mut okunan).unwrap();
@@ -1039,9 +1093,8 @@ mod tests {
         assert!(aktarim.wait().unwrap().success());
         assert!(!tmp.exists());
 
-        let dosya2 = format!("AfuDesk-{}.tmp", rastgele_hex::<16>());
-        let tmp2 = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("Temp").join(&dosya2);
-        let mut aktarim2 = gecici_kimlik(&ad, &parola, &dosya2).unwrap();
+        let tmp2 = dir.path().join("alt'o zel").join(format!("AfuDesk-{}.tmp", rastgele_hex::<16>()));
+        let mut aktarim2 = gecici_kimlik(&ad, &parola, &tmp2).unwrap();
         assert!(tmp2.exists());
         assert!(aktarim2.wait().unwrap().success());
         assert!(!tmp2.exists());
@@ -1250,6 +1303,7 @@ mod tests {
             ("kurulum", kurulum_betigi()),
             ("yerel_guncelle", yerel_guncelle_betigi()),
         ] {
+            assert!(!betik.contains("'Windows','Temp'"), "{ad} Windows Temp kullanmamalı");
             let b64 = STANDARD.encode(betik.as_bytes());
             let denetim = format!(
                 "$s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')); \

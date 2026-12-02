@@ -153,7 +153,7 @@ fn drive_kaydi_baska_dugume_ve_hesaba_tasinamaz() {
             "host" => k.host = "baska-host".into(),
             "izleyici" => k.izleyici = "baska-izleyici".into(),
             "sub" => k.sub = "baska-hesap".into(),
-            _ => k.son_gorulme += 1,
+            _ => k.son_gorulme += 121,
         }
         assert_eq!(
             drive_karari(&a, Ok(&a), "viewer", &[k], 1_700_000_100),

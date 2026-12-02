@@ -11,7 +11,8 @@ const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files";
 const LIMIT: usize = 128 * 1024;
 const MAX_DEVICES: usize = 256;
 pub const HEARTBEAT_SECONDS: i64 = 300;
-type Result<T> = std::result::Result<T, DogrulamaHatasi>;
+const CLOCK_SKEW_SECONDS: i64 = 120;
+type Result<T, E = DogrulamaHatasi> = std::result::Result<T, E>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,7 +33,9 @@ impl CihazKaydi {
     pub fn guncel(&self, sub: &str, simdi: i64) -> bool {
         self.v == 1
             && self.sub == sub
-            && self.son_gorulme <= simdi
+            && self.son_gorulme >= 0
+            && simdi >= 0
+            && self.son_gorulme <= simdi.saturating_add(CLOCK_SKEW_SECONDS)
             && simdi.saturating_sub(self.son_gorulme) <= HEARTBEAT_SECONDS
     }
 
@@ -403,5 +406,43 @@ mod tests {
         };
         assert!(dizin.yenile(&k).await.is_err());
         server.await.unwrap();
+    }
+
+    #[test]
+    fn guncel_saat_farki_toleransi_ve_tasmasiz_sinirlar() {
+        let key = iroh::SecretKey::from_bytes(&[7; 32]).public().to_string();
+        let baz = CihazKaydi {
+            v: 1,
+            sub: "account".into(),
+            host: key.clone(),
+            izleyici: key,
+            ad: "Ev".into(),
+            platform: "windows".into(),
+            adresler: vec![],
+            relaylar: vec![],
+            son_gorulme: 1_700_000_100,
+            erisim: true,
+        };
+        let simdi = 1_700_000_100;
+        // ±120 sn ileri ve 300 sn geri sınırları kabul edilir.
+        for fark in [-300, -120, 0, 1, 120] {
+            let k = CihazKaydi { son_gorulme: simdi + fark, ..baz.clone() };
+            assert!(k.guncel("account", simdi), "fark {fark} kabul edilmeli");
+        }
+        // Sınır dışı geçmiş/gelecek reddedilir.
+        for fark in [-301, 121] {
+            let k = CihazKaydi { son_gorulme: simdi + fark, ..baz.clone() };
+            assert!(!k.guncel("account", simdi), "fark {fark} reddedilmeli");
+        }
+        // Taşmasız aritmetik ve negatif/yanlış sürüm/hesap sınırları.
+        assert!(CihazKaydi { son_gorulme: i64::MAX, ..baz.clone() }.guncel("account", i64::MAX));
+        assert!(CihazKaydi { son_gorulme: i64::MAX, ..baz.clone() }.guncel("account", i64::MAX - 10));
+        assert!(!CihazKaydi { son_gorulme: 0, ..baz.clone() }.guncel("account", i64::MAX));
+        assert!(!CihazKaydi { son_gorulme: i64::MAX, ..baz.clone() }.guncel("account", 0));
+        assert!(!CihazKaydi { son_gorulme: i64::MIN, ..baz.clone() }.guncel("account", i64::MIN));
+        assert!(!CihazKaydi { son_gorulme: -1, ..baz.clone() }.guncel("account", 0));
+        assert!(!baz.guncel("account", -1));
+        assert!(!CihazKaydi { v: 2, ..baz.clone() }.guncel("account", simdi));
+        assert!(!baz.guncel("other", simdi));
     }
 }
