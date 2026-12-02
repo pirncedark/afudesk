@@ -912,6 +912,12 @@ async fn reddet(w: &mut GonderAkisi, c: &Baglanti, sebep: &str) {
     let _ = tokio::time::timeout(Duration::from_secs(2), c.closed()).await;
     c.close(1u32.into(), b"red");
 }
+fn gecici_boyut_uyusmazligi(hata: &anyhow::Error) -> bool {
+    let mesaj = hata.to_string();
+    mesaj == "Terminal boyutu değişti, yeniden seç."
+        || mesaj == "Terminal görünmüyor, yeniden seç."
+}
+
 fn terminal_kare_hazirla(
     terminal: &Arc<std::sync::Mutex<TerminalYayini>>,
     terminal_hata_tx: &mpsc::Sender<u64>,
@@ -941,15 +947,17 @@ fn terminal_kare_hazirla(
             t.alan = Some(a);
             Some((g, ms, nesil))
         }
-        Err(_) => {
-            // Hata anında masaüstünü terminal karesi diye yayınlama.
+        Err(hata) => {
+            // Hata anında masaüstünü terminal karesi diye yayınlama; geçici boyut
+            // uyuşmazlığında yalnız bu kareyi atla ve giriş alanını geçici sıfırla.
             t.alan = None;
-            let _ = terminal_hata_tx.try_send(nesil);
+            if !gecici_boyut_uyusmazligi(&hata) {
+                let _ = terminal_hata_tx.try_send(nesil);
+            }
             None
         }
     }
 }
-
 async fn oturum(
     yerel_kimlik: &str,
     c: &Baglanti,
@@ -2350,5 +2358,82 @@ mod tur7_testleri {
         assert!(durakladi.is_none());
         assert_eq!(terminal.lock().unwrap().alan, None);
         assert_eq!(hata_rx.try_recv().ok(), Some(3));
+    }
+
+    #[test]
+    fn boyut_uyusmazliginda_kare_atlanir_ve_pencere_kapaninca_durur() {
+        let terminal = Arc::new(std::sync::Mutex::new(TerminalYayini {
+            secili: true,
+            nesil: 5,
+            ..Default::default()
+        }));
+        let (hata_tx, mut hata_rx) = mpsc::channel(2);
+        let mut kaynak = None;
+        let kare_g = |deger: u8| crate::goruntu::Goruntu {
+            genislik: 2,
+            yukseklik: 2,
+            rgba: vec![deger, 0, 0, 255].repeat(4),
+        };
+        let alan1 = crate::terminal::Alan { x: 0, y: 0, en: 2, boy: 2 };
+        let alan2 = crate::terminal::Alan { x: 10, y: 10, en: 4, boy: 4 };
+
+        assert!(terminal_kare_hazirla(
+            &terminal,
+            &hata_tx,
+            5,
+            Some((77, 888)),
+            &mut kaynak,
+            |_, _, _| Ok((kare_g(1), alan1, 100)),
+        )
+        .is_some());
+        assert_eq!(terminal.lock().unwrap_or_else(|e| e.into_inner()).alan, Some(alan1));
+
+        // Sürükleme sırasında geçici boyut uyuşmazlığı kareyi atlar, giriş alanını sıfırlar, oturumu kapatmaz.
+        for mesaj in [
+            "Terminal boyutu değişti, yeniden seç.",
+            "Terminal görünmüyor, yeniden seç.",
+        ] {
+            let atlanan = terminal_kare_hazirla(
+                &terminal,
+                &hata_tx,
+                5,
+                Some((77, 888)),
+                &mut kaynak,
+                |_, _, _| anyhow::bail!("{mesaj}"),
+            );
+            assert!(atlanan.is_none());
+            assert_eq!(terminal.lock().unwrap_or_else(|e| e.into_inner()).alan, None);
+            assert!(hata_rx.try_recv().is_err(), "Geçici boyut hatası oturumu kapatmamalı");
+        }
+
+        // Aynı pencere ve süreç için ölçüler yeniden eşleşince yayın kaldığı yerden sürer.
+        let devam = terminal_kare_hazirla(
+            &terminal,
+            &hata_tx,
+            5,
+            Some((77, 888)),
+            &mut kaynak,
+            |id, pid, _| {
+                assert_eq!((id, pid), (77, 888));
+                Ok((kare_g(2), alan2, 200))
+            },
+        )
+        .expect("Ölçü eşleşince yayın devam etmeli");
+        assert_eq!((devam.1, devam.2), (200, 5));
+        assert_eq!(terminal.lock().unwrap_or_else(|e| e.into_inner()).alan, Some(alan2));
+        assert!(hata_rx.try_recv().is_err());
+
+        // Kapanan veya PID'i değişen pencere yine hata kanalından bildirilir.
+        let kapandi = terminal_kare_hazirla(
+            &terminal,
+            &hata_tx,
+            5,
+            Some((77, 888)),
+            &mut kaynak,
+            |_, _, _| anyhow::bail!("Terminal kapanmış, yeniden seç."),
+        );
+        assert!(kapandi.is_none());
+        assert_eq!(terminal.lock().unwrap_or_else(|e| e.into_inner()).alan, None);
+        assert_eq!(hata_rx.try_recv().ok(), Some(5));
     }
 }

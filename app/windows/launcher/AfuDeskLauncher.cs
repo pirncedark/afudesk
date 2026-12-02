@@ -329,6 +329,9 @@ namespace AfuDeskLauncher
                 throw new IOException("Onceki guncellemenin geri yuklenmesi bekleniyor");
             }
 
+            string txId = ExtractTxId(backupDir, BackupDirPrefix) ?? Guid.NewGuid().ToString("N");
+            WriteOwnershipMarker(backupDir, targetDir, txId);
+
             // Finish every backup before touching the installation. Incomplete
             // copies remain in the private staging directory, never in pending.
             foreach (string srcFile in files)
@@ -336,7 +339,10 @@ namespace AfuDeskLauncher
                 string rel = GetRelativePath(sourceDir, srcFile);
                 string top = rel.Split(Path.DirectorySeparatorChar)[0];
                 if (top.Equals(PendingRestoreDirName, StringComparison.OrdinalIgnoreCase)
-                    || top.Equals(TransactionDir, StringComparison.OrdinalIgnoreCase))
+                    || top.Equals(TransactionDir, StringComparison.OrdinalIgnoreCase)
+                    || top.StartsWith(BackupDirPrefix, StringComparison.OrdinalIgnoreCase)
+                    || top.StartsWith(CommittedDirPrefix, StringComparison.OrdinalIgnoreCase)
+                    || top.Equals(OwnershipMarkerName, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Paket geri yukleme dizinini iceriyor");
                 string dstFile = Path.Combine(targetDir, rel);
                 if (!File.Exists(dstFile)) continue;
@@ -389,7 +395,7 @@ namespace AfuDeskLauncher
                 }
                 // Commit all replacements with one same-volume directory rename.
                 if (Directory.Exists(pendingRoot))
-                    CommitPendingRestore(pendingRoot, backupDir);
+                    CommitPendingRestore(pendingRoot, backupDir, targetDir, txId);
             }
             catch (Exception applyError)
             {
@@ -404,10 +410,129 @@ namespace AfuDeskLauncher
 
         public const string TransactionDir = ".afu-restore-v2";
 
+        public const string BackupDirPrefix = ".afu-backup-";
+
+        public const string CommittedDirPrefix = TransactionDir + ".done-";
+
+        private const string OwnershipMarkerName = ".afu-launcher-owner";
+
+        private const string OwnershipMagic = "afudesk-launcher-tx-v1";
+
         private static string OldLauncherPath(string path)
         {
             string old = path + ".old";
             return File.Exists(old) ? old + "." + Guid.NewGuid().ToString("N") : old;
+        }
+
+        private static string NormalizeDir(string path)
+        {
+            return Path.GetFullPath(path).TrimEnd('\\', '/');
+        }
+
+        private static string ExtractTxId(string dirPath, string prefix)
+        {
+            string name = Path.GetFileName(NormalizeDir(dirPath));
+            if (string.IsNullOrEmpty(name) || !name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            string suffix = name.Substring(prefix.Length);
+            if (string.IsNullOrEmpty(suffix) || suffix.IndexOfAny(new[] { '\\', '/', '\r', '\n' }) >= 0)
+            {
+                return null;
+            }
+            return suffix;
+        }
+
+        private static void WriteOwnershipMarker(string dir, string targetDir, string txId)
+        {
+            string markerPath = Path.Combine(dir, OwnershipMarkerName);
+            string content = string.Join("\n", new[] { OwnershipMagic, txId, NormalizeDir(targetDir) });
+            byte[] bytes = Encoding.UTF8.GetBytes(content);
+            using (FileStream fs = new FileStream(markerPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(true);
+            }
+        }
+
+        private static bool IsOwnedBackupDirectory(string dir, string targetDir, string expectedPrefix)
+        {
+            if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+            string expectedTxId = ExtractTxId(dir, expectedPrefix);
+            if (string.IsNullOrEmpty(expectedTxId))
+            {
+                return false;
+            }
+            string markerPath = Path.Combine(dir, OwnershipMarkerName);
+            if (!File.Exists(markerPath))
+            {
+                return false;
+            }
+            try
+            {
+                string[] lines = File.ReadAllLines(markerPath, Encoding.UTF8);
+                if (lines.Length != 3)
+                {
+                    return false;
+                }
+                if (!string.Equals(lines[0].Trim(), OwnershipMagic, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+                if (!string.Equals(lines[1].Trim(), expectedTxId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                return string.Equals(lines[2].Trim(), NormalizeDir(targetDir), StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static void CleanupOwnedBackups(string targetDir)
+        {
+            if (string.IsNullOrEmpty(targetDir) || !Directory.Exists(targetDir)) return;
+            if (Directory.Exists(Path.Combine(targetDir, PendingRestoreDirName))
+                || Directory.Exists(Path.Combine(targetDir, TransactionDir)))
+            {
+                return;
+            }
+            string[] dirs;
+            try
+            {
+                dirs = Directory.GetDirectories(targetDir);
+            }
+            catch
+            {
+                return;
+            }
+            foreach (string dir in dirs)
+            {
+                string name = Path.GetFileName(NormalizeDir(dir));
+                string prefix = null;
+                if (name.StartsWith(BackupDirPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    prefix = BackupDirPrefix;
+                }
+                else if (name.StartsWith(CommittedDirPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    prefix = CommittedDirPrefix;
+                }
+                if (prefix == null) continue;
+                if (!IsOwnedBackupDirectory(dir, targetDir, prefix)) continue;
+                try
+                {
+                    DeleteDirectoryForce(dir);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
 
         public static int CompletePendingRestore(string targetDir)
@@ -416,8 +541,170 @@ namespace AfuDeskLauncher
             string transaction = Path.Combine(targetDir, TransactionDir);
             int left = RecoverDirectory(targetDir, legacy, legacy, null);
             if (left != 0) return left;
-            return RecoverDirectory(targetDir, transaction, Path.Combine(transaction, "backup"),
+            left = RecoverDirectory(targetDir, transaction, Path.Combine(transaction, "backup"),
                 Path.Combine(transaction, "created"));
+            if (left == 0)
+            {
+                CleanupOwnedBackups(targetDir);
+            }
+            return left;
+        }
+
+        private static bool FilesHaveSameContent(string firstPath, string secondPath)
+        {
+            FileInfo firstInfo = new FileInfo(firstPath);
+            FileInfo secondInfo = new FileInfo(secondPath);
+            if (firstInfo.Length != secondInfo.Length)
+            {
+                return false;
+            }
+            return string.Equals(
+                ComputeFileSha256(firstPath),
+                ComputeFileSha256(secondPath),
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void DeleteFileAllowReadOnly(string path)
+        {
+            if (!File.Exists(path)) return;
+            FileAttributes attrs = File.GetAttributes(path);
+            bool hadReadOnly = (attrs & FileAttributes.ReadOnly) != 0;
+            if (hadReadOnly)
+            {
+                File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+            }
+            try
+            {
+                File.Delete(path);
+            }
+            catch
+            {
+                if (hadReadOnly && File.Exists(path))
+                {
+                    try { File.SetAttributes(path, attrs); }
+                    catch { }
+                }
+                throw;
+            }
+        }
+
+        public static void DeleteDirectoryForce(string dir)
+        {
+            if (!Directory.Exists(dir)) return;
+            ClearReadOnlyRecursive(dir);
+            Directory.Delete(dir, true);
+        }
+
+        private static void ClearReadOnlyRecursive(string dir)
+        {
+            foreach (string file in Directory.GetFiles(dir))
+            {
+                FileAttributes attrs = File.GetAttributes(file);
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                {
+                    File.SetAttributes(file, attrs & ~FileAttributes.ReadOnly);
+                }
+            }
+            foreach (string sub in Directory.GetDirectories(dir))
+            {
+                FileAttributes attrs = File.GetAttributes(sub);
+                if ((attrs & FileAttributes.ReparsePoint) != 0) continue;
+                ClearReadOnlyRecursive(sub);
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                {
+                    File.SetAttributes(sub, attrs & ~FileAttributes.ReadOnly);
+                }
+            }
+            FileAttributes dirAttrs = File.GetAttributes(dir);
+            if ((dirAttrs & FileAttributes.ReadOnly) != 0)
+            {
+                File.SetAttributes(dir, dirAttrs & ~FileAttributes.ReadOnly);
+            }
+        }
+
+        private static void RestorePendingFile(string target, string rel, string pending, string dst)
+        {
+            FileAttributes pendingAttrs = File.GetAttributes(pending);
+            bool pendingReadOnly = (pendingAttrs & FileAttributes.ReadOnly) != 0;
+            bool dstExisted = File.Exists(dst);
+
+            if (dstExisted && FilesHaveSameContent(pending, dst))
+            {
+                FileAttributes dstAttrs = File.GetAttributes(dst);
+                bool dstReadOnly = (dstAttrs & FileAttributes.ReadOnly) != 0;
+                if (pendingReadOnly && !dstReadOnly)
+                {
+                    File.SetAttributes(dst, dstAttrs | FileAttributes.ReadOnly);
+                }
+                else if (!pendingReadOnly && dstReadOnly)
+                {
+                    File.SetAttributes(dst, dstAttrs & ~FileAttributes.ReadOnly);
+                }
+                DeleteFileAllowReadOnly(pending);
+                return;
+            }
+
+            FileAttributes dstOrigAttrs = FileAttributes.Normal;
+            bool dstClearedReadOnly = false;
+            if (dstExisted)
+            {
+                dstOrigAttrs = File.GetAttributes(dst);
+                if ((dstOrigAttrs & FileAttributes.ReadOnly) != 0)
+                {
+                    File.SetAttributes(dst, dstOrigAttrs & ~FileAttributes.ReadOnly);
+                    dstClearedReadOnly = true;
+                }
+            }
+
+            bool pendingClearedReadOnly = false;
+            bool restored = false;
+            try
+            {
+                if (rel.Equals("AfuDeskLauncher.exe", StringComparison.OrdinalIgnoreCase) && dstExisted)
+                {
+                    if (pendingReadOnly)
+                    {
+                        File.SetAttributes(pending, pendingAttrs & ~FileAttributes.ReadOnly);
+                        pendingClearedReadOnly = true;
+                    }
+                    File.Replace(pending, dst, OldLauncherPath(dst));
+                    CleanupOldLaunchers(target);
+                    restored = true;
+                }
+                else
+                {
+                    File.Copy(pending, dst, true);
+                    restored = true;
+                }
+
+                FileAttributes restoredAttrs = File.GetAttributes(dst);
+                if (pendingReadOnly && (restoredAttrs & FileAttributes.ReadOnly) == 0)
+                {
+                    File.SetAttributes(dst, restoredAttrs | FileAttributes.ReadOnly);
+                }
+                else if (!pendingReadOnly && (restoredAttrs & FileAttributes.ReadOnly) != 0)
+                {
+                    File.SetAttributes(dst, restoredAttrs & ~FileAttributes.ReadOnly);
+                }
+            }
+            finally
+            {
+                if (!restored && dstClearedReadOnly && File.Exists(dst))
+                {
+                    try { File.SetAttributes(dst, dstOrigAttrs); }
+                    catch { }
+                }
+                if (!restored && pendingClearedReadOnly && File.Exists(pending))
+                {
+                    try { File.SetAttributes(pending, pendingAttrs); }
+                    catch { }
+                }
+            }
+
+            if (restored && File.Exists(pending))
+            {
+                DeleteFileAllowReadOnly(pending);
+            }
         }
 
         private static int RecoverDirectory(string target, string root, string backups, string created)
@@ -433,8 +720,8 @@ namespace AfuDeskLauncher
                         try
                         {
                             string createdTarget = Path.Combine(target, GetRelativePath(created, marker));
-                            if (File.Exists(createdTarget)) File.Delete(createdTarget);
-                            File.Delete(marker);
+                            if (File.Exists(createdTarget)) DeleteFileAllowReadOnly(createdTarget);
+                            DeleteFileAllowReadOnly(marker);
                         }
                         catch (IOException) { remaining++; }
                         catch (UnauthorizedAccessException) { remaining++; }
@@ -449,29 +736,20 @@ namespace AfuDeskLauncher
                             string rel = GetRelativePath(backups, pending);
                             string dst = Path.Combine(target, rel);
                             Directory.CreateDirectory(Path.GetDirectoryName(dst));
-                            if (rel.Equals("AfuDeskLauncher.exe", StringComparison.OrdinalIgnoreCase) && File.Exists(dst))
-                            {
-                                File.Replace(pending, dst, OldLauncherPath(dst));
-                                CleanupOldLaunchers(target);
-                            }
-                            else
-                            {
-                                File.Copy(pending, dst, true);
-                                File.Delete(pending);
-                            }
+                            RestorePendingFile(target, rel, pending, dst);
                         }
                         catch (IOException) { remaining++; }
                         catch (UnauthorizedAccessException) { remaining++; }
                     }
                 }
-                if (remaining == 0) Directory.Delete(root, true);
+                if (remaining == 0) DeleteDirectoryForce(root);
                 return remaining;
             }
             catch (IOException) { return 1; }
             catch (UnauthorizedAccessException) { return 1; }
         }
 
-        private static void CommitPendingRestore(string pendingRoot, string backupDir)
+        private static void CommitPendingRestore(string pendingRoot, string backupDir, string targetDir, string txId)
         {
             string pendingDrive = Path.GetPathRoot(Path.GetFullPath(pendingRoot));
             string backupDrive = Path.GetPathRoot(Path.GetFullPath(backupDir));
@@ -488,9 +766,17 @@ namespace AfuDeskLauncher
                     }
                     else
                     {
-                        string committed = pendingRoot + ".done-" + Guid.NewGuid().ToString("N");
+                        string commitId = string.IsNullOrEmpty(txId) ? Guid.NewGuid().ToString("N") : txId;
+                        WriteOwnershipMarker(pendingRoot, targetDir, commitId);
+                        string committed = Path.Combine(targetDir, CommittedDirPrefix + commitId);
+                        if (Directory.Exists(committed))
+                        {
+                            commitId = Guid.NewGuid().ToString("N");
+                            WriteOwnershipMarker(pendingRoot, targetDir, commitId);
+                            committed = Path.Combine(targetDir, CommittedDirPrefix + commitId);
+                        }
                         Directory.Move(pendingRoot, committed);
-                        try { Directory.Delete(committed, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                        try { DeleteDirectoryForce(committed); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                     }
                     return;
                 }
@@ -505,7 +791,6 @@ namespace AfuDeskLauncher
                 Thread.Sleep(150);
             }
         }
-
         private static void CopyWithRetry(string src, string dst, Action<string, string> copyAction)
         {
             const int maxAttempts = 10;
@@ -539,14 +824,10 @@ namespace AfuDeskLauncher
         {
             try
             {
-                if (File.Exists(path))
-                {
-                    File.Delete(path);
-                }
+                DeleteFileAllowReadOnly(path);
             }
             catch { }
         }
-
         public static void CleanupOldLaunchers(string appDir)
         {
             string[] oldFiles;
@@ -969,8 +1250,8 @@ namespace AfuDeskLauncher
             Directory.CreateDirectory(tempDir);
             string zipPath = Path.Combine(tempDir, _options.AssetName);
             string stageDir = Path.Combine(tempDir, "stage");
-            string backupDir = Path.Combine(_options.AppDir, ".afu-backup-" + Guid.NewGuid().ToString("N"));
-
+            string txId = Guid.NewGuid().ToString("N");
+            string backupDir = Path.Combine(_options.AppDir, UpdateApplier.BackupDirPrefix + txId);
             try
             {
                 string shaText;
@@ -1027,7 +1308,7 @@ namespace AfuDeskLauncher
             {
                 try
                 {
-                    if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true);
+                    UpdateApplier.DeleteDirectoryForce(backupDir);
                 }
                 catch { }
                 try

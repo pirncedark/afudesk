@@ -28,3 +28,4 @@
 2026-12-02 · AfuDesk 7. tur Gemini tarama bulguları (1-9) düzeltildi ve testlendi · feature/game-mode (flutter analyze 0, flutter 296/296, android kotlin+dex ok)
 2026-12-02 · AfuDesk 8. tur Gemini tarama bulgularını (1-9) düzeltildi ve testlendi (host erişim/nabız, motor nesli, G7/rotation, atomik başlatıcı) · feature/game-mode (kopru 38/38, flutter analyze 0, ilgili flutter testleri + compileDebugKotlin ok)
 2026-12-02 · Sunshine eşleştirmesinde kullanıcı adı/parola kaldırıldı; tek UAC ile --creds + DPAPI saklama ve 401/yeniden hazırla akışı eklendi · feature/game-mode (rust 257, kopru 38, flutter analyze 0, flutter 310/310, windows release ok)
+2026-12-02 · AfuDesk 8. tur Codex bulguları (5,6,7) düzeltildi ve testlendi; bulgu 2 için izleyici.rs/protokol.rs izni bekleniyor · feature/game-mode (rust 257, kopru 38, launcher 29, flutter analyze 0, flutter 301/301, windows release ok)

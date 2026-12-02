@@ -1601,6 +1601,218 @@ namespace AfuDeskLauncherTests
             finally { DeleteDirSafe(temp); }
         }
 
+        private static void Test_RecoverDirectory_ReadOnlyFilesCompleteAndPreserveAttributes()
+        {
+            string temp = CreateTempDir();
+            try
+            {
+                // 1. Identical + changed + created + launcher ReadOnly files in pending restore.
+                string target = Directory.CreateDirectory(Path.Combine(temp, "target")).FullName;
+                string tx = Path.Combine(target, UpdateApplier.TransactionDir);
+                string backups = Directory.CreateDirectory(Path.Combine(tx, "backup")).FullName;
+                string created = Directory.CreateDirectory(Path.Combine(tx, "created")).FullName;
+
+                string sameFile = Path.Combine(target, "same.dat");
+                string sameBackup = Path.Combine(backups, "same.dat");
+                File.WriteAllText(sameFile, "v1-same", Encoding.UTF8);
+                File.SetAttributes(sameFile, FileAttributes.ReadOnly);
+                File.WriteAllText(sameBackup, "v1-same", Encoding.UTF8);
+                File.SetAttributes(sameBackup, FileAttributes.ReadOnly);
+
+                string changedFile = Path.Combine(target, "changed.dat");
+                string changedBackup = Path.Combine(backups, "changed.dat");
+                File.WriteAllText(changedFile, "v2-changed", Encoding.UTF8);
+                File.SetAttributes(changedFile, FileAttributes.ReadOnly);
+                File.WriteAllText(changedBackup, "v1-original", Encoding.UTF8);
+                File.SetAttributes(changedBackup, FileAttributes.ReadOnly);
+
+                string launcherFile = Path.Combine(target, "AfuDeskLauncher.exe");
+                string launcherBackup = Path.Combine(backups, "AfuDeskLauncher.exe");
+                File.WriteAllText(launcherFile, "v2-launcher", Encoding.UTF8);
+                File.SetAttributes(launcherFile, FileAttributes.ReadOnly);
+                File.WriteAllText(launcherBackup, "v1-launcher", Encoding.UTF8);
+                File.SetAttributes(launcherBackup, FileAttributes.ReadOnly);
+
+                string newFile = Path.Combine(target, "added.dat");
+                string newMarker = Path.Combine(created, "added.dat");
+                File.WriteAllText(newFile, "v2-new", Encoding.UTF8);
+                File.SetAttributes(newFile, FileAttributes.ReadOnly);
+                File.WriteAllText(newMarker, string.Empty, Encoding.UTF8);
+                File.SetAttributes(newMarker, FileAttributes.ReadOnly);
+
+                AssertTrue(UpdateApplier.CompletePendingRestore(target) == 0, "ReadOnly pending restore must complete without looping");
+                AssertEquals("v1-same", File.ReadAllText(sameFile, Encoding.UTF8), "Identical ReadOnly target preserved");
+                AssertTrue((File.GetAttributes(sameFile) & FileAttributes.ReadOnly) != 0, "Identical target keeps ReadOnly attribute");
+                AssertEquals("v1-original", File.ReadAllText(changedFile, Encoding.UTF8), "Changed ReadOnly target restored");
+                AssertTrue((File.GetAttributes(changedFile) & FileAttributes.ReadOnly) != 0, "Restored target preserves original ReadOnly attribute");
+                AssertEquals("v1-launcher", File.ReadAllText(launcherFile, Encoding.UTF8), "ReadOnly launcher restored");
+                AssertTrue((File.GetAttributes(launcherFile) & FileAttributes.ReadOnly) != 0, "Restored launcher preserves original ReadOnly attribute");
+                AssertTrue(!File.Exists(newFile), "ReadOnly created file deleted on rollback");
+                AssertTrue(!Directory.Exists(tx), "Transaction directory removed after ReadOnly recovery");
+                AssertTrue(Directory.GetFiles(target, "AfuDeskLauncher.exe.old*").Length == 0, "Old ReadOnly launcher files cleaned up");
+
+                // 2. Locked ReadOnly target must keep ReadOnly attribute while deferred and restore once unlocked.
+                string lockedFile = Path.Combine(target, "locked.dat");
+                string lockedBackup = Path.Combine(backups, "locked.dat");
+                Directory.CreateDirectory(backups);
+                File.WriteAllText(lockedFile, "v2-locked", Encoding.UTF8);
+                File.SetAttributes(lockedFile, FileAttributes.ReadOnly);
+                File.WriteAllText(lockedBackup, "v1-locked", Encoding.UTF8);
+                File.SetAttributes(lockedBackup, FileAttributes.ReadOnly);
+                using (new FileStream(lockedFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    AssertTrue(UpdateApplier.CompletePendingRestore(target) == 1, "Locked ReadOnly file still defers restore");
+                    AssertTrue((File.GetAttributes(lockedFile) & FileAttributes.ReadOnly) != 0, "Failed restore attempt must not strip ReadOnly attribute");
+                }
+                AssertTrue(UpdateApplier.CompletePendingRestore(target) == 0, "Unlocked ReadOnly file completes restore");
+                AssertEquals("v1-locked", File.ReadAllText(lockedFile, Encoding.UTF8), "Locked ReadOnly file restored after unlock");
+                AssertTrue((File.GetAttributes(lockedFile) & FileAttributes.ReadOnly) != 0, "Restored file preserves ReadOnly attribute");
+
+                // 3. End-to-end startup update blocked by a ReadOnly installation file rolls back and still launches old app.
+                string appDir = Directory.CreateDirectory(Path.Combine(temp, "app")).FullName;
+                string roData = Path.Combine(appDir, "data.dat");
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "v1-exe", Encoding.UTF8);
+                File.WriteAllText(roData, "v1-ro-data", Encoding.UTF8);
+                File.SetAttributes(roData, FileAttributes.ReadOnly);
+                File.WriteAllText(Path.Combine(appDir, "version.json"), "{\"version\":\"1.10.16\",\"last_check\":0}", Encoding.UTF8);
+
+                string sha;
+                byte[] zipBytes = CreatePackageZip(new Dictionary<string, string>
+                {
+                    { "afudesk.exe", "v2-exe" },
+                    { "data.dat", "v2-ro-data" }
+                }, out sha);
+
+                LocalHttpServer srv = null;
+                srv = new LocalHttpServer(path =>
+                {
+                    if (path == "/releases/latest")
+                    {
+                        string json = BuildReleaseJson("v1.10.25", srv.BaseUrl, zipBytes.Length, false, false, true);
+                        return new LocalHttpServer.HttpResult(200, "application/json", Encoding.UTF8.GetBytes(json));
+                    }
+                    if (path == "/download/v1.10.25/AfuDesk-windows-x64.zip")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "application/zip", zipBytes);
+                    }
+                    if (path == "/download/v1.10.25/AfuDesk-windows-x64.zip.sha256")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "text/plain", Encoding.UTF8.GetBytes(sha + "  AfuDesk-windows-x64.zip\n"));
+                    }
+                    return new LocalHttpServer.HttpResult(404, "text/plain", new byte[0]);
+                });
+                using (srv)
+                {
+                    MockProcessHost host = new MockProcessHost();
+                    LauncherOptions opts = new LauncherOptions
+                    {
+                        SkipPayloadVersionCheck = true,
+                        AppDir = appDir,
+                        ApiUrl = srv.BaseUrl + "/releases/latest",
+                        AllowedUrlPrefix = srv.BaseUrl + "/download/",
+                        NoWatch = true
+                    };
+                    new LauncherService(opts, host).RunWithPeriodicChecks();
+                    host.ReleaseAllLocks();
+
+                    AssertTrue(host.StartCount == 1, "Existing app must launch instead of hanging on ReadOnly rollback");
+                    AssertEquals("v1-exe", File.ReadAllText(Path.Combine(appDir, "afudesk.exe"), Encoding.UTF8), "Exe rolled back cleanly");
+                    AssertEquals("v1-ro-data", File.ReadAllText(roData, Encoding.UTF8), "ReadOnly data intact");
+                    AssertTrue((File.GetAttributes(roData) & FileAttributes.ReadOnly) != 0, "ReadOnly data keeps attribute");
+                    AssertTrue(Directory.GetDirectories(appDir, UpdateApplier.BackupDirPrefix + "*").Length == 0, "Owned backup dir cleaned up");
+                }
+            }
+            finally
+            {
+                try { UpdateApplier.DeleteDirectoryForce(temp); }
+                catch { DeleteDirSafe(temp); }
+            }
+        }
+
+        private static void Test_Startup_CleansOwnedInterruptedBackupsAndPreservesForeignDirs()
+        {
+            string temp = CreateTempDir();
+            try
+            {
+                string appDir = Directory.CreateDirectory(Path.Combine(temp, "app")).FullName;
+                string src = Directory.CreateDirectory(Path.Combine(temp, "src")).FullName;
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "v1-exe", Encoding.UTF8);
+                string roOld = Path.Combine(appDir, "legacy.dat");
+                File.WriteAllText(roOld, "v1-legacy", Encoding.UTF8);
+                File.SetAttributes(roOld, FileAttributes.ReadOnly);
+                File.WriteAllText(Path.Combine(src, "afudesk.exe"), "v2-exe", Encoding.UTF8);
+
+                // Simulate crash right after CommitPendingRestore moved .afu-restore-v2 into .afu-backup-<txId>,
+                // before the finally block deleted it.
+                string committedBackup = Path.Combine(appDir, UpdateApplier.BackupDirPrefix + Guid.NewGuid().ToString("N"));
+                UpdateApplier.ApplyDirectoryWithRollback(src, appDir, committedBackup);
+                AssertTrue(Directory.Exists(committedBackup), "Committed backup remains before post-apply cleanup");
+
+                // Simulate crash during backup copy phase (partial .afu-backup-<txId> before .afu-restore-v2).
+                string partialBackup = Path.Combine(appDir, UpdateApplier.BackupDirPrefix + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(partialBackup);
+                string partialTxId = Path.GetFileName(partialBackup).Substring(UpdateApplier.BackupDirPrefix.Length);
+                File.WriteAllText(Path.Combine(partialBackup, ".afu-launcher-owner"),
+                    "afudesk-launcher-tx-v1\n" + partialTxId + "\n" + Path.GetFullPath(appDir).TrimEnd('\\', '/'),
+                    Encoding.UTF8);
+                File.WriteAllText(Path.Combine(partialBackup, "afudesk.exe"), "stale-partial-backup", Encoding.UTF8);
+
+                // Simulate leftover cross-volume committed directory with valid ownership marker.
+                string doneDir = Path.Combine(appDir, UpdateApplier.CommittedDirPrefix + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(doneDir);
+                string doneTxId = Path.GetFileName(doneDir).Substring(UpdateApplier.CommittedDirPrefix.Length);
+                File.WriteAllText(Path.Combine(doneDir, ".afu-launcher-owner"),
+                    "afudesk-launcher-tx-v1\n" + doneTxId + "\n" + Path.GetFullPath(appDir).TrimEnd('\\', '/'),
+                    Encoding.UTF8);
+                File.WriteAllText(Path.Combine(doneDir, "old.dat"), "stale-committed", Encoding.UTF8);
+
+                // Foreign or wrong-target directories must NEVER be removed.
+                string foreignNoMarker = Directory.CreateDirectory(Path.Combine(appDir, ".afu-backup-foreign")).FullName;
+                File.WriteAllText(Path.Combine(foreignNoMarker, "keep.txt"), "keep", Encoding.UTF8);
+                string wrongTargetBackup = Directory.CreateDirectory(Path.Combine(appDir, UpdateApplier.BackupDirPrefix + "other1234")).FullName;
+                File.WriteAllText(Path.Combine(wrongTargetBackup, ".afu-launcher-owner"),
+                    "afudesk-launcher-tx-v1\nother1234\n" + Path.Combine(temp, "somewhere_else"),
+                    Encoding.UTF8);
+                File.WriteAllText(Path.Combine(wrongTargetBackup, "keep.txt"), "keep", Encoding.UTF8);
+
+                // While an active pending restore is locked, owned backup dirs must stay untouched until restore finishes.
+                string tx = Path.Combine(appDir, UpdateApplier.TransactionDir);
+                string txBackups = Directory.CreateDirectory(Path.Combine(tx, "backup")).FullName;
+                File.WriteAllText(Path.Combine(txBackups, "legacy.dat"), "v1-legacy-pending", Encoding.UTF8);
+                using (new FileStream(roOld, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    AssertTrue(UpdateApplier.CompletePendingRestore(appDir) == 1, "Active pending restore is deferred while locked");
+                    AssertTrue(Directory.Exists(committedBackup), "Owned backup preserved while pending restore is incomplete");
+                }
+
+                // Startup under update lock completes pending restore and cleans up all verified owned backups.
+                using (var srv = new LocalHttpServer(_ => new LocalHttpServer.HttpResult(500, "text/plain", new byte[0])))
+                {
+                    MockProcessHost host = new MockProcessHost();
+                    LauncherOptions opts = new LauncherOptions
+                    {
+                        AppDir = appDir,
+                        ApiUrl = srv.BaseUrl + "/releases/latest",
+                        SkipStartupCheck = true,
+                        NoWatch = true
+                    };
+                    new LauncherService(opts, host).RunWithPeriodicChecks();
+                    host.ReleaseAllLocks();
+
+                    AssertTrue(host.StartCount == 1, "App launches after recovery and backup cleanup");
+                    AssertTrue(!Directory.Exists(committedBackup), "Committed backup removed on startup");
+                    AssertTrue(!Directory.Exists(partialBackup), "Partial backup removed on startup");
+                    AssertTrue(!Directory.Exists(doneDir), "Cross-volume committed backup removed on startup");
+                    AssertTrue(Directory.Exists(foreignNoMarker), "Unowned .afu-backup-* without marker preserved");
+                    AssertTrue(Directory.Exists(wrongTargetBackup), "Backup owned by another target dir preserved");
+                }
+            }
+            finally
+            {
+                try { UpdateApplier.DeleteDirectoryForce(temp); }
+                catch { DeleteDirSafe(temp); }
+            }
+        }
         public static int Main(string[] args)
         {
             var tests = new List<KeyValuePair<string, Action>>
@@ -1631,9 +1843,10 @@ namespace AfuDeskLauncherTests
                 new KeyValuePair<string, Action>("Startup_DefersLaunchUntilPendingRestoreCompletes", Test_Startup_DefersLaunchUntilPendingRestoreCompletes),
                 new KeyValuePair<string, Action>("PeriodicCheck_DefersRestartUntilPendingRestoreCompletes", Test_PeriodicCheck_DefersRestartUntilPendingRestoreCompletes),
                 new KeyValuePair<string, Action>("ApplyDirectoryWithRollback_LauncherNeverMissingDuringSelfReplacement", Test_ApplyDirectoryWithRollback_LauncherNeverMissingDuringSelfReplacement),
-                new KeyValuePair<string, Action>("CrashMidUpdate_NextStartupDeletesNewlyCreatedFilesAndRestoresBackup", Test_CrashMidUpdate_NextStartupDeletesNewlyCreatedFilesAndRestoresBackup)
+                new KeyValuePair<string, Action>("CrashMidUpdate_NextStartupDeletesNewlyCreatedFilesAndRestoresBackup", Test_CrashMidUpdate_NextStartupDeletesNewlyCreatedFilesAndRestoresBackup),
+                new KeyValuePair<string, Action>("RecoverDirectory_ReadOnlyFilesCompleteAndPreserveAttributes", Test_RecoverDirectory_ReadOnlyFilesCompleteAndPreserveAttributes),
+                new KeyValuePair<string, Action>("Startup_CleansOwnedInterruptedBackupsAndPreservesForeignDirs", Test_Startup_CleansOwnedInterruptedBackupsAndPreservesForeignDirs)
             };
-
             int passed = 0;
             int failed = 0;
             foreach (KeyValuePair<string, Action> t in tests)
