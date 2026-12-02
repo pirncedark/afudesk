@@ -36,6 +36,11 @@ class GoogleHesap(private val activity: FlutterActivity) {
         var browserOpened: Boolean = false
     )
 
+    private companion object {
+        // Accessed on the main thread, retained across Activity recreation.
+        var pendingRotation: String? = null
+    }
+
     private val depo = GoogleGuvenliDepo(activity)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newCachedThreadPool()
@@ -76,9 +81,14 @@ class GoogleHesap(private val activity: FlutterActivity) {
                         return
                     }
                     if (sessiz) {
-                        val refreshToken = readRefreshToken()
+                        val refreshToken = try {
+                            readRefreshToken()
+                        } catch (e: Exception) {
+                            fail(result, e)
+                            return
+                        }
                         if (refreshToken == null) {
-                            fail(result, code = "G6")
+                            fail(result, code = "G7")
                             return
                         }
                         inFlightResult = result
@@ -136,6 +146,7 @@ class GoogleHesap(private val activity: FlutterActivity) {
                 }
                 "cikis" -> {
                     cancelActive("G1")
+                    pendingRotation = null
                     depo.sil()
                     result.success(null)
                 }
@@ -310,7 +321,8 @@ class GoogleHesap(private val activity: FlutterActivity) {
                         return@post
                     }
                     try {
-                        saveRefreshToken(refreshToken)
+                        saveRefreshTokenWithRetry(refreshToken)
+                        pendingRotation = null
                     } catch (e: Exception) {
                         inFlightResult = null
                         inFlightSilent = false
@@ -355,6 +367,7 @@ class GoogleHesap(private val activity: FlutterActivity) {
                         mainHandler.post {
                             if (generation == requestGeneration && inFlightResult === result) {
                                 try {
+                                    pendingRotation = null
                                     depo.sil()
                                 } catch (_: Exception) {}
                                 inFlightResult = null
@@ -392,10 +405,18 @@ class GoogleHesap(private val activity: FlutterActivity) {
 
             mainHandler.post {
                 if (generation == requestGeneration && inFlightResult === result) {
-                    if (rotatedRefreshToken.isNotEmpty() && rotatedRefreshToken.length <= 16_384) {
+                    if (rotatedRefreshToken.isNotEmpty()) {
                         try {
-                            saveRefreshToken(rotatedRefreshToken)
-                        } catch (_: Exception) {}
+                            require(rotatedRefreshToken.length <= 16_384)
+                            pendingRotation = rotatedRefreshToken
+                            saveRefreshTokenWithRetry(rotatedRefreshToken)
+                            pendingRotation = null
+                        } catch (e: Exception) {
+                            inFlightResult = null
+                            inFlightSilent = false
+                            fail(result, e, "G9", status)
+                            return@post
+                        }
                     }
                     inFlightResult = null
                     inFlightSilent = false
@@ -416,13 +437,17 @@ class GoogleHesap(private val activity: FlutterActivity) {
     }
 
     private fun readRefreshToken(): String? {
+        pendingRotation?.let {
+            saveRefreshTokenWithRetry(it)
+            pendingRotation = null
+            return it
+        }
         var bytes: ByteArray? = null
         return try {
             bytes = depo.oku() ?: return null
             val token = JSONObject(String(bytes, Charsets.UTF_8)).optString("refresh_token", "")
-            token.takeIf { it.isNotEmpty() && it.length <= 16_384 }
-        } catch (_: Exception) {
-            null
+            require(token.isNotEmpty() && token.length <= 16_384)
+            token
         } finally {
             bytes?.fill(0)
         }
@@ -434,6 +459,14 @@ class GoogleHesap(private val activity: FlutterActivity) {
             depo.yaz(bytes)
         } finally {
             bytes.fill(0)
+        }
+    }
+
+    private fun saveRefreshTokenWithRetry(refreshToken: String) {
+        try {
+            saveRefreshToken(refreshToken)
+        } catch (_: Exception) {
+            saveRefreshToken(refreshToken)
         }
     }
 

@@ -39,8 +39,15 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
         _gelen = Cihaz(id: 'gelen', ad: o.ad, cevrimici: true);
         _yayinla();
       } else if (o.tur == 'koptu' || o.tur == 'hata') {
+        if (o.tur == 'hata') _hostHazir = false;
         _gelen = null;
         _yayinla();
+      } else if (o.tur == 'hazir') {
+        _hostHazir = true;
+        _hostDurumuYenile();
+      } else if (o.tur == 'durdu') {
+        _hostHazir = false;
+        _hostDurumuYenile();
       }
     });
   }
@@ -117,6 +124,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   Cihaz? _gelen, _giden;
   bool _mesgul = false, _yeniliyor = false, _geriYukleniyor = false;
   bool _geriYukleEtkinlesti = false;
+  bool _hostHazir = false, _yenileTekrar = false;
   Future<void>? _geriYukleAdimi;
   int _etkinIslem = 0;
 
@@ -132,6 +140,14 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     if (_kapali) return;
     _akis.add(baglantilar);
     notifyListeners();
+  }
+  void _hostDurumuYenile() {
+    if (_kapali || _duraklatildi || _hesap == null) return;
+    if (_yeniliyor || _mesgul) {
+      _yenileTekrar = true;
+      return;
+    }
+    unawaited(_yenile());
   }
 
   Future<dynamic> _cagir(String op, [String data = '']) async =>
@@ -238,7 +254,12 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     final oturum = identity['oturum'];
     if (oturum is String && kasa != null) {
       await _kasada(() async {
-        if (_oturumGecerli(nesil)) await kasa!.yaz(oturum);
+        if (_oturumGecerli(nesil)) {
+          await kasa!.yaz(oturum);
+          if (identity['kayitNo'] case final int no) {
+            await _cagir('kayitOnay', no.toString());
+          }
+        }
       });
     }
     if (!_oturumGecerli(nesil)) return;
@@ -249,6 +270,9 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     durum = null;
     _saatBaslat();
     _yayinla();
+    if (identity['erisim'] == false && _hostHazir) {
+      _hostDurumuYenile();
+    }
   }
 
   Future<void> geriYukle() async {
@@ -301,7 +325,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       if (!_oturumGecerli(nesil)) {
         if (_etkinIslem == islem) {
           try {
-            await _cagir('duraklat');
+            await _cagir('devral');
           } catch (_) {}
         }
         return;
@@ -316,7 +340,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
             } catch (_) {}
           } else if (etkinlesti) {
             try {
-              await _cagir('duraklat');
+              await _cagir('devral');
             } catch (_) {}
           }
         }
@@ -332,12 +356,12 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       // invisible identity before retrying, but retain the encrypted grant.
       if (etkinlesti) {
         try {
-          await _cagir('duraklat');
+          await _cagir('devral');
         } catch (_) {}
       }
-      if ('$e'.contains('(G6)')) {
+      if ('$e'.contains('(G6)') || '$e'.contains('(G7)')) {
         await _kasada(() => kasa!.sil());
-        durum = _yenidenGiris;
+        durum = '$e'.contains('(G7)') ? 'Kaydedilmiş giriş bulunamadı. Yeniden bağlanmak için dokun.' : _yenidenGiris;
       } else {
         _sessizTekrar();
       }
@@ -347,6 +371,10 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
         _geriYukleniyor = false;
         _geriYukleEtkinlesti = false;
         _mesgul = false;
+        if (_yenileTekrar) {
+          _yenileTekrar = false;
+          _hostDurumuYenile();
+        }
       }
     }
   }
@@ -381,6 +409,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   Future<void> girisYap() async {
     if (_hesap != null || (_mesgul && !_geriYukleniyor)) return;
     final kesilenGeriYukleme = _geriYukleniyor;
+    final yenidenYukle = kesilenGeriYukleme || (_geriYukleme?.isActive ?? false);
     final bekleyenAdim = _geriYukleAdimi;
     if (kesilenGeriYukleme) {
       _oturumNesli++;
@@ -406,7 +435,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
             await bekleyenAdim;
           } catch (_) {}
         }
-        final temizlik = _geriYukleEtkinlesti ? 'duraklat' : 'iptal';
+        final temizlik = _geriYukleEtkinlesti ? 'devral' : 'iptal';
         _geriYukleEtkinlesti = false;
         try {
           await _cagir(temizlik);
@@ -432,15 +461,23 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       try {
         // A failure to persist the completed grant must not leave an invisible
         // host authorised while the UI reports failed sign-in.
-        await _cagir(asama == 'tamamla' ? 'cikis' : 'iptal');
+        await _cagir(asama == 'tamamla' ? (yenidenYukle ? 'devral' : 'cikis') : 'iptal');
       } catch (_) {
         /* Keep the original failure. */
+      }
+      if (yenidenYukle && _oturumGecerli(nesil)) {
+        _sessizTekrar();
+        _yayinla();
       }
       if (hata is HesapHatasi && hata is! GoogleHatasi) rethrow;
       throw tani;
     } finally {
       if (_etkinIslem == islem) {
         _mesgul = false;
+        if (_yenileTekrar) {
+          _yenileTekrar = false;
+          _hostDurumuYenile();
+        }
       }
     }
   }
@@ -477,19 +514,23 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       }
     } catch (e) {
       if (_kapali || nesil != _oturumNesli) return;
-      if ('$e'.contains('(G6)')) {
+      if ('$e'.contains('(G6)') || '$e'.contains('(G7)')) {
         try {
           await cikisYap();
         } catch (_) {
           // Revocation has already happened locally, even if Drive is offline.
         }
-        durum = _yenidenGiris;
+        durum = '$e'.contains('(G7)') ? 'Kaydedilmiş giriş bulunamadı. Yeniden bağlanmak için dokun.' : _yenidenGiris;
       } else {
         _sessizTekrar();
       }
       if (!_kapali) _yayinla();
     } finally {
       _yeniliyor = false;
+      if (_yenileTekrar) {
+        _yenileTekrar = false;
+        _hostDurumuYenile();
+      }
     }
   }
 
@@ -530,8 +571,23 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   }
 
   @override
-  Future<List<Cihaz>> bilgisayarlarim() async =>
-      (await _taze(() => _cagir('liste')) as List)
+  Future<List<Cihaz>> bilgisayarlarim() async {
+    final nesil = _oturumNesli;
+    final sonuc = await _taze(() => _cagir('liste'));
+    if (sonuc is Map) {
+      final oturum = sonuc['oturum'];
+      if (oturum is String && kasa != null) {
+        // A list refresh must not reset the heartbeat timer.
+        await _kasada(() async {
+          if (!_oturumGecerli(nesil) || kasa == null) return;
+          await kasa!.yaz(oturum);
+          if (sonuc['kayitNo'] case final int no) {
+            await _cagir('kayitOnay', no.toString());
+          }
+        });
+      }
+    }
+    return ((sonuc is Map ? sonuc['cihazlar'] : sonuc) as List)
       .map(
         (v) => Cihaz(
           id: v['id'] as String,
@@ -540,6 +596,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
         ),
       )
       .toList();
+  }
 
   @override
   Future<void> baglan(String cihazId, {bool terminalleBasla = false}) async {

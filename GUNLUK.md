@@ -26,3 +26,4 @@
 2026-12-02 · Oyun yayınını hazırla düğmesi yeni ve kurulu Sunshine için eşleştirme ayarını tek Windows onayıyla yapar.
 2026-12-02 · AfuDesk 7. tur Codex tarama bulguları (1-8) düzeltildi ve testlendi · feature/game-mode (rust 253, köprü 33, launcher 27, flutter 286, windows release ok)
 2026-12-02 · AfuDesk 7. tur Gemini tarama bulguları (1-9) düzeltildi ve testlendi · feature/game-mode (flutter analyze 0, flutter 296/296, android kotlin+dex ok)
+2026-12-02 · AfuDesk 8. tur Gemini tarama bulguları (1-9) düzeltildi ve testlendi (host erişim/nabız, motor nesli, G7/rotation, atomik başlatıcı) · feature/game-mode (kopru 38/38, flutter analyze 0, ilgili flutter testleri + compileDebugKotlin ok)

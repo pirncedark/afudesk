@@ -252,13 +252,30 @@ function Kilit-Adi {
   $hex = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($n))).Replace('-', '').Substring(0, 16)
   'Local\AfuDesk.Launcher.Update.' + $hex
 }
+function Paket-Dosyasi-Yaz($src, $dst, $relative) {
+  if ($relative -ine 'AfuDeskLauncher.exe') {
+    Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop
+    return
+  }
+  $tmp = "$dst.new.$([guid]::NewGuid().ToString('N'))"
+  try {
+    [IO.File]::Copy($src, $tmp)
+    if ([IO.File]::Exists($dst)) {
+      $old = "$dst.old"
+      if ([IO.File]::Exists($old)) { $old = "$dst.old.$([guid]::NewGuid().ToString('N'))" }
+      [IO.File]::Replace($tmp, $dst, $old)
+    } else {
+      [IO.File]::Move($tmp, $dst)
+    }
+  } finally {
+    if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) }
+  }
+}
 $updated = $false
 $installFailed = $false
 $restoreFailed = $false
 $gotLock = $false
-$launcherMoved = $false
 $launcherTarget = Join-Path $c.target 'AfuDeskLauncher.exe'
-$oldLauncher = $null
 $mutex = New-Object System.Threading.Mutex($false, (Kilit-Adi))
 try {
   $files = $null
@@ -274,12 +291,7 @@ try {
         $rel = $p.FullName.Substring($pending.Length + 1)
         $dst = Join-Path $c.target $rel
         New-Item -ItemType Directory -Path (Split-Path $dst) -Force | Out-Null
-        if (($rel -ieq 'AfuDeskLauncher.exe') -and (Test-Path -LiteralPath $dst -PathType Leaf)) {
-          $tmpOld = $dst + '.old'
-          if (Test-Path -LiteralPath $tmpOld) { $tmpOld = "$dst.old.$([guid]::NewGuid().ToString('N'))" }
-          Move-Item -LiteralPath $dst -Destination $tmpOld -Force
-        }
-        Copy-Item -LiteralPath $p.FullName -Destination $dst -Force -ErrorAction Stop
+        Paket-Dosyasi-Yaz $p.FullName $dst $rel
         Remove-Item -LiteralPath $p.FullName -Force -ErrorAction SilentlyContinue
       }
       Remove-Item -LiteralPath $pending -Recurse -Force -ErrorAction SilentlyContinue
@@ -313,15 +325,7 @@ try {
         $target = Join-Path $c.target $relative
         New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
         if (-not (Test-Path -LiteralPath $target)) { $created.Add($target) }
-        if ((Test-Path -LiteralPath $target) -and ($relative -ieq 'AfuDeskLauncher.exe')) {
-          $oldLauncher = $target + '.old'
-          if (Test-Path -LiteralPath $oldLauncher) { Remove-Item -LiteralPath $oldLauncher -Force -ErrorAction SilentlyContinue }
-          if (Test-Path -LiteralPath $oldLauncher) { $oldLauncher = "$target.old.$([guid]::NewGuid().ToString('N'))" }
-          Move-Item -LiteralPath $target -Destination $oldLauncher -Force
-          $launcherMoved = $true
-          $created.Add($target)
-        }
-        Copy-Item -LiteralPath $f.FullName -Destination $target -Force -ErrorAction Stop
+        Paket-Dosyasi-Yaz $f.FullName $target $relative
       }
       $updated = $true
     } catch {
@@ -329,18 +333,14 @@ try {
       foreach ($target in $created) {
         if (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue }
       }
-      if ($launcherMoved -and $oldLauncher -and (Test-Path -LiteralPath $oldLauncher -PathType Leaf) -and -not (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) {
-        Move-Item -LiteralPath $oldLauncher -Destination $launcherTarget -Force -ErrorAction SilentlyContinue
-      }
       if (Test-Path -LiteralPath $backup) {
         $pending = Join-Path $c.target '.afu-restore'
         foreach ($b in (Get-ChildItem -LiteralPath $backup -Recurse -File)) {
           $rel = $b.FullName.Substring($backup.Length + 1)
-          if ($launcherMoved -and ($rel -ieq 'AfuDeskLauncher.exe') -and (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) { continue }
           $restored = $false
           for ($i = 0; $i -lt 5 -and -not $restored; $i++) {
             try {
-              Copy-Item -LiteralPath $b.FullName -Destination (Join-Path $c.target $rel) -Force -ErrorAction Stop
+              Paket-Dosyasi-Yaz $b.FullName (Join-Path $c.target $rel) $rel
               $restored = $true
             } catch { Start-Sleep -Milliseconds 300 }
           }
@@ -364,7 +364,9 @@ if ($installFailed) {
   Add-Type -AssemblyName System.Windows.Forms
   [System.Windows.Forms.MessageBox]::Show('Güncelleme kurulamadı. AfuDesk açılınca yeniden dene.', 'AfuDesk') | Out-Null
 }
-if (($updated -or $restoreFailed) -and (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) {
+$recovery = $restoreFailed -or (Test-Path -LiteralPath (Join-Path $c.target '.afu-restore-v2')) -or (Test-Path -LiteralPath (Join-Path $c.target '.afu-restore'))
+if ($recovery -and -not (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) { exit 1 }
+if (($updated -or $recovery) -and (Test-Path -LiteralPath $launcherTarget -PathType Leaf)) {
   Start-Process -FilePath $launcherTarget -ArgumentList '--skip-startup-check' -WorkingDirectory $c.target
 } else {
   Start-Process -FilePath $c.exe -WorkingDirectory $c.target

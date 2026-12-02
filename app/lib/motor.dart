@@ -375,6 +375,7 @@ class RustMotor implements Motor {
     if (calisiyordu) {
       rust.hostKodAc(acik: false);
       await rust.hostDurdur();
+      if (!_hostOlay.isClosed) _hostOlay.add(const HostOlay('durdu'));
     }
   }
 

@@ -21,6 +21,7 @@ class GoogleHatasi extends HesapHatasi {
     'G5' =>
       'Google’a ulaşılamadı ($kod), internetini kontrol edip yeniden dene.',
     'G6' => 'Google ile yeniden giriş yap',
+    'G7' => 'Kaydedilmiş giriş bulunamadı. Yeniden bağlanmak için dokun.',
     _ => 'Google girişi tamamlanamadı (G9), yeniden dene.',
   };
 
@@ -31,7 +32,7 @@ class GoogleHatasi extends HesapHatasi {
     String mesaj = '';
     String durum = '';
     if (hata is PlatformException) {
-      if (RegExp(r'^G[1234569]$').hasMatch(hata.code)) {
+      if (RegExp(r'^G[12345679]$').hasMatch(hata.code)) {
         kod = hata.code;
       } else if (hata.code == '10' || hata.code == 'DEVELOPER_ERROR') {
         kod = 'G2';
@@ -52,7 +53,7 @@ class GoogleHatasi extends HesapHatasi {
       kod = 'G5';
     } else {
       // Rust emits only these stage and rule markers; never copy raw error text.
-      kod = RegExp(r'\bG[1234569]\b').firstMatch('$hata')?.group(0) ?? kod;
+      kod = RegExp(r'\bG[12345679]\b').firstMatch('$hata')?.group(0) ?? kod;
     }
     final neden = kod == 'G4'
         ? RegExp(

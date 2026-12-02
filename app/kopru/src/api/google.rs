@@ -119,30 +119,68 @@ impl KaliciOturum {
 }
 static KALICI: Mutex<Option<KaliciOturum>> = Mutex::new(None);
 
+// Only the matching encrypted-vault write may acknowledge a rotation.
+static KAYIT_SIRA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static BEKLEYEN_KAYIT: Mutex<Option<u64>> = Mutex::new(None);
+// Tracks the last desktop reachability published to Drive so disabled hosts do
+// not keep emitting heartbeats, while still publishing false once on transition.
+static SON_YAYIN_ERISIM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static MOTOR_NESLI: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn son_yayin_erisim_oku() -> Option<bool> {
+    match SON_YAYIN_ERISIM.load(std::sync::atomic::Ordering::SeqCst) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+fn son_yayin_erisim_yaz(acik: bool) {
+    SON_YAYIN_ERISIM.store(if acik { 2 } else { 1 }, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn son_yayin_erisim_temizle() {
+    SON_YAYIN_ERISIM.store(0, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn motor_gecerli(nesil: u64) -> Result<()> {
+    ensure!(
+        nesil == MOTOR_NESLI.load(std::sync::atomic::Ordering::SeqCst),
+        "G9"
+    );
+    Ok(())
+}
+
 fn oturum_sonucu() -> Value {
     let hesap_guard = HESAP.lock().unwrap();
-    let (ad, eposta) = if let Some(g) = hesap_guard.as_ref() {
+    let (ad, eposta, erisim) = if let Some(g) = hesap_guard.as_ref() {
         let name = g.hesap.name().unwrap_or("Google hesabın");
         let email = g.hesap.email().unwrap_or("");
-        (name.to_owned(), email.to_owned())
+        (name.to_owned(), email.to_owned(), Some(g.cihaz.erisim))
     } else {
-        ("Google hesabın".to_owned(), "".to_owned())
+        ("Google hesabın".to_owned(), "".to_owned(), None)
     };
     json!({
         "ad": ad,
+        "kayitNo": *BEKLEYEN_KAYIT.lock().unwrap(),
+        "erisim": erisim,
         "eposta": eposta,
         "oturum": KALICI.lock().unwrap().as_ref().map(KaliciOturum::yaz)
     })
 }
 
-async fn kalici_yenile(k: KaliciOturum) -> Result<Value> {
+async fn kalici_yenile(k: KaliciOturum, nesil: u64) -> Result<Value> {
     let (id, access, rotated) = afudesk_core::google_oauth::yenile(
         &k.client_id,
         masaustu_sir(DESKTOP_SECRET)?,
         &k.refresh_token,
     )
     .await?;
+    motor_gecerli(nesil)?;
     let istemciler = istemcileri_birlestir(&k.istemciler, ANDROID_DERLENEN);
+    if rotated.is_some() {
+        *BEKLEYEN_KAYIT.lock().unwrap() = Some(KAYIT_SIRA.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    }
     let k = KaliciOturum {
         refresh_token: rotated.unwrap_or(k.refresh_token),
         istemciler,
@@ -155,9 +193,13 @@ async fn kalici_yenile(k: KaliciOturum) -> Result<Value> {
     let g = Erisim::yenilenmis(id, access, k.istemciler.clone(), cihaz, &k.sub, &k.nonce)
         .await
         .context("G4")?;
+    motor_gecerli(nesil)?;
     g.dizin.hesabi_dogrula().await.context("G3")?;
+    motor_gecerli(nesil)?;
     // Renewal must not recreate a record that was removed from the account.
     g.dizin.yenile(&g.cihaz).await.context("G3")?;
+    motor_gecerli(nesil)?;
+    son_yayin_erisim_yaz(g.cihaz.erisim);
     google_baglanti::etkinlestir(g.clone());
     *HESAP.lock().unwrap() = Some(g);
     Ok(oturum_sonucu())
@@ -238,7 +280,7 @@ fn cihaz() -> Result<CihazKaydi> {
         adresler: vec![],
         relaylar: vec![],
         son_gorulme: afudesk_core::kod::simdi(),
-        erisim: true,
+        erisim: cfg!(target_os = "android"),
     })
 }
 fn hesap() -> Result<Arc<Erisim>> {
@@ -251,7 +293,7 @@ fn hesap() -> Result<Arc<Erisim>> {
 
 // Caller holds ISLEM. Actions also refresh on demand after sleep/resume, rather
 // than waiting for the Flutter heartbeat to notice an expired token.
-async fn taze_hesap() -> Result<Arc<Erisim>> {
+async fn taze_hesap(nesil: u64) -> Result<Arc<Erisim>> {
     let g = hesap()?;
     if yenileme_gerekli(g.hesap.gecerlilik_sonu(), afudesk_core::kod::simdi()) {
         let kalici = KALICI.lock().unwrap().clone();
@@ -266,9 +308,10 @@ async fn taze_hesap() -> Result<Arc<Erisim>> {
                 }
                 return Err(anyhow!("android_sessiz"));
             }
-            kalici_yenile(k).await?;
+            kalici_yenile(k, nesil).await?;
         }
     }
+    motor_gecerli(nesil)?;
     hesap()
 }
 
@@ -292,12 +335,39 @@ fn sessiz_android_mi(k: &KaliciOturum) -> bool {
 fn yenileme_gerekli(son: i64, simdi: i64) -> bool {
     son <= simdi.saturating_add(300)
 }
-fn adresleri_yenile(k: &mut CihazKaydi) {
-    if let Some((adresler, relaylar)) = afudesk::host_adresleri() {
-        k.adresler = adresler;
-        k.relaylar = relaylar;
+fn cihaz_durumu_guncelle(
+    k: &mut CihazKaydi,
+    host_adresleri: Option<(Vec<String>, Vec<String>)>,
+    masaustu: bool,
+    simdi: i64,
+) {
+    match host_adresleri {
+        Some((adresler, relaylar)) => {
+            k.adresler = adresler;
+            k.relaylar = relaylar;
+            k.erisim = true;
+        }
+        None if masaustu => {
+            k.adresler.clear();
+            k.relaylar.clear();
+            k.erisim = false;
+        }
+        None => {}
     }
-    k.son_gorulme = afudesk_core::kod::simdi();
+    k.son_gorulme = simdi;
+}
+
+fn nabiz_yazilmali_mi(masaustu: bool, erisim: bool, son_yayin: Option<bool>) -> bool {
+    !masaustu || erisim || son_yayin != Some(false)
+}
+
+fn adresleri_yenile(k: &mut CihazKaydi) {
+    cihaz_durumu_guncelle(
+        k,
+        afudesk::host_adresleri(),
+        cfg!(not(target_os = "android")),
+        afudesk_core::kod::simdi(),
+    );
 }
 
 // Emit only fixed stage/rule names; never copy arbitrary error-chain text.
@@ -348,8 +418,12 @@ pub async fn google_islem(islem: String, veri: String) -> Result<String> {
 /// A new Flutter engine (Android relaunch) starts in the same process: drop the
 /// account, pending sign-in and watcher left behind by the previous engine.
 pub(super) fn onceki_motor_durumunu_temizle() {
+    MOTOR_NESLI.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     BEKLEYEN.lock().unwrap_or_else(|e| e.into_inner()).take();
     let g = HESAP.lock().unwrap_or_else(|e| e.into_inner()).take();
+    KALICI.lock().unwrap_or_else(|e| e.into_inner()).take();
+    BEKLEYEN_KAYIT.lock().unwrap_or_else(|e| e.into_inner()).take();
+    son_yayin_erisim_temizle();
     if let Some(g) = g {
         google_baglanti::kapat(&g.cihaz.host);
     }
@@ -358,6 +432,7 @@ pub(super) fn onceki_motor_durumunu_temizle() {
 
 async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
     let _islem = ISLEM.lock().await;
+    let nesil = MOTOR_NESLI.load(std::sync::atomic::Ordering::SeqCst);
     match islem {
         "geriYukle" => {
             ensure!(HESAP.lock().unwrap().is_none(), "already signed in");
@@ -369,21 +444,34 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
                 return Err(anyhow!("android_sessiz"));
             }
             let onceki = KALICI.lock().unwrap().clone();
-            kalici_yenile(oturum_sec(onceki, k)).await
+            kalici_yenile(oturum_sec(onceki, k), nesil).await
         }
-        "duraklat" => {
+        "kayitOnay" => {
+            let no = veri.parse::<u64>()?;
+            let mut bekleyen = BEKLEYEN_KAYIT.lock().unwrap();
+            if *bekleyen == Some(no) {
+                *bekleyen = None;
+            }
+            Ok(json!({}))
+        }
+        "duraklat" | "devral" => {
             // A renewal in flight must not complete after the pause and
             // re-open access.
             BEKLEYEN.lock().unwrap().take();
+            son_yayin_erisim_temizle();
             let g = HESAP.lock().unwrap().take();
             if let Some(g) = &g {
                 google_baglanti::kapat(&g.cihaz.host);
             }
-            afudesk::host_kes();
-            afudesk::izleyici_kapat();
-            afudesk::host_durdur();
+            if islem == "duraklat" {
+                afudesk::host_kes();
+                afudesk::izleyici_kapat();
+                afudesk::host_durdur();
+            }
             if let Some(g) = g {
                 let mut kayit = g.cihaz.clone();
+                kayit.adresler.clear();
+                kayit.relaylar.clear();
                 kayit.erisim = false;
                 // Local access is already revoked; an offline directory cannot
                 // block stop/exit. Its last-seen record expires normally.
@@ -433,6 +521,7 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
                 let id = desktop.ok_or_else(|| anyhow!("G2"))?;
                 let g = MasaustuGiris::baslat(id, &k.host, &k.izleyici).await?;
                 let url = g.url().to_owned();
+                motor_gecerli(nesil)?;
                 *BEKLEYEN.lock().unwrap() = Some((
                     Bekleyen::Masaustu(g, secret.ok_or_else(|| anyhow!("G2"))?.to_owned()),
                     kabul_edilen,
@@ -547,26 +636,37 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
                     .await
                     .context("G4")?
             };
+            motor_gecerli(nesil)?;
             g.dizin.hesabi_dogrula().await.context("G3")?;
+            motor_gecerli(nesil)?;
             if yenilendi {
                 g.dizin.yenile(&g.cihaz).await.context("G3")?;
             } else {
                 g.dizin.kaydet(&g.cihaz).await.context("G3")?;
             }
+            motor_gecerli(nesil)?;
+            son_yayin_erisim_yaz(g.cihaz.erisim);
             google_baglanti::etkinlestir(g.clone());
             *HESAP.lock().unwrap() = Some(g);
+            *BEKLEYEN_KAYIT.lock().unwrap() = None;
             *KALICI.lock().unwrap() = kalici;
             Ok(oturum_sonucu())
         }
         "liste" => {
-            let g = taze_hesap().await?;
+            let g = taze_hesap(nesil).await?;
             ensure!(
                 g.hesap.gecerlilik_sonu() > afudesk_core::kod::simdi(),
                 "expired"
             );
             let list = g.dizin.liste().await?;
-            Ok(json!(list.into_iter().filter(|k| k.host != g.cihaz.host)
-                .map(|k| json!({"id":k.host,"ad":k.ad,"cevrimici":k.erisim && k.guncel(g.hesap.sub(),afudesk_core::kod::simdi())})).collect::<Vec<_>>()))
+            let cihazlar = json!(list.into_iter().filter(|k| k.host != g.cihaz.host)
+                .map(|k| json!({"id":k.host,"ad":k.ad,"cevrimici":k.erisim && k.guncel(g.hesap.sub(),afudesk_core::kod::simdi())})).collect::<Vec<_>>());
+            if BEKLEYEN_KAYIT.lock().unwrap().is_some() {
+                let mut sonuc = oturum_sonucu();
+                sonuc["cihazlar"] = cihazlar;
+                return Ok(sonuc);
+            }
+            Ok(cihazlar)
         }
         "yenile" => {
             let g = hesap()?;
@@ -576,7 +676,7 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
                     if k.refresh_token == "android" {
                         return Err(anyhow!("android_sessiz"));
                     }
-                    return kalici_yenile(k).await;
+                    return kalici_yenile(k, nesil).await;
                 }
             }
             ensure!(
@@ -585,11 +685,20 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
             );
             let mut k = g.cihaz.clone();
             adresleri_yenile(&mut k);
-            g.dizin.yenile(&k).await?;
+            let masaustu = cfg!(not(target_os = "android"));
+            let son_yayin = son_yayin_erisim_oku();
+            if nabiz_yazilmali_mi(masaustu, k.erisim, son_yayin) {
+                g.dizin.yenile(&k).await?;
+                motor_gecerli(nesil)?;
+                son_yayin_erisim_yaz(k.erisim);
+            }
+            if BEKLEYEN_KAYIT.lock().unwrap().is_some() {
+                return Ok(oturum_sonucu());
+            }
             Ok(json!({}))
         }
         "cikar" => {
-            let g = taze_hesap().await?;
+            let g = taze_hesap(nesil).await?;
             let list = g.dizin.liste().await?;
             let k = list
                 .iter()
@@ -599,6 +708,8 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
             Ok(json!({}))
         }
         "cikis" | "erisimKapat" => {
+            son_yayin_erisim_temizle();
+            BEKLEYEN_KAYIT.lock().unwrap().take();
             KALICI.lock().unwrap().take();
             BEKLEYEN.lock().unwrap().take();
             let g = HESAP.lock().unwrap().take();
@@ -617,13 +728,16 @@ async fn islem_yap(islem: &str, veri: &str) -> Result<Value> {
 
 pub(super) async fn etkin_hesap() -> Result<Arc<Erisim>> {
     let _islem = ISLEM.lock().await;
-    taze_hesap().await
+    let nesil = MOTOR_NESLI.load(std::sync::atomic::Ordering::SeqCst);
+    taze_hesap(nesil).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use afudesk_core::google::Dogrulayici;
+
+    static TEST_SERI: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn sahte_bekleyen() {
         let g = Giris::yeni("id.apps.googleusercontent.com", 1, "h", "v").unwrap();
@@ -632,13 +746,15 @@ mod tests {
 
     #[tokio::test]
     async fn duraklat_bekleyen_girisi_temizler() {
+        let _seri = TEST_SERI.lock().await;
         sahte_bekleyen();
         islem_yap("duraklat", "").await.unwrap();
         assert!(BEKLEYEN.lock().unwrap().is_none());
     }
 
-    #[test]
-    fn onceki_motor_durumu_iki_kez_temizlenebilir() {
+    #[tokio::test]
+    async fn onceki_motor_durumu_iki_kez_temizlenebilir() {
+        let _seri = TEST_SERI.lock().await;
         sahte_bekleyen();
         onceki_motor_durumunu_temizle();
         assert!(BEKLEYEN.lock().unwrap().is_none());
@@ -1002,5 +1118,87 @@ mod tests {
         let ids = istemciler(Some(""), None, None);
         assert!(ids.is_empty());
         assert!(Dogrulayici::yeni(ids, &fixture["jwks"].to_string()).is_err());
+    }
+
+    fn test_cihaz_kaydi() -> CihazKaydi {
+        CihazKaydi {
+            v: 1,
+            sub: "sub-1".into(),
+            host: "host-1".into(),
+            izleyici: "viewer-1".into(),
+            ad: "PC".into(),
+            platform: "windows".into(),
+            adresler: vec!["1.2.3.4:1234".into()],
+            relaylar: vec!["https://relay.example/".into()],
+            son_gorulme: 100,
+            erisim: true,
+        }
+    }
+
+    #[test]
+    fn bulgu_7_masaustunde_host_durunca_erisim_kapanir_ve_adresler_temizlenir() {
+        let mut k = test_cihaz_kaydi();
+        cihaz_durumu_guncelle(&mut k, None, true, 200);
+        assert!(!k.erisim);
+        assert!(k.adresler.is_empty());
+        assert!(k.relaylar.is_empty());
+        assert_eq!(k.son_gorulme, 200);
+
+        cihaz_durumu_guncelle(
+            &mut k,
+            Some((vec!["5.6.7.8:9999".into()], vec!["https://r/".into()])),
+            true,
+            300,
+        );
+        assert!(k.erisim);
+        assert_eq!(k.adresler, vec!["5.6.7.8:9999"]);
+        assert_eq!(k.relaylar, vec!["https://r/"]);
+        assert_eq!(k.son_gorulme, 300);
+
+        let mut android = test_cihaz_kaydi();
+        android.adresler.clear();
+        android.relaylar.clear();
+        cihaz_durumu_guncelle(&mut android, None, false, 400);
+        assert!(android.erisim);
+        assert_eq!(android.son_gorulme, 400);
+    }
+
+    #[test]
+    fn bulgu_7_kapali_hostta_nabiz_yalniz_durum_degisince_yazilir() {
+        assert!(nabiz_yazilmali_mi(true, false, None));
+        assert!(nabiz_yazilmali_mi(true, false, Some(true)));
+        assert!(!nabiz_yazilmali_mi(true, false, Some(false)));
+        assert!(nabiz_yazilmali_mi(true, true, Some(false)));
+        assert!(nabiz_yazilmali_mi(true, true, Some(true)));
+        assert!(nabiz_yazilmali_mi(false, true, Some(true)));
+        assert!(nabiz_yazilmali_mi(false, false, Some(false)));
+    }
+
+    #[tokio::test]
+    async fn bulgu_6_kayit_onay_yalniz_eslesen_sira_numarasini_temizler() {
+        let _seri = TEST_SERI.lock().await;
+        *BEKLEYEN_KAYIT.lock().unwrap() = Some(4);
+        islem_yap("kayitOnay", "3").await.unwrap();
+        assert_eq!(*BEKLEYEN_KAYIT.lock().unwrap(), Some(4));
+        islem_yap("kayitOnay", "4").await.unwrap();
+        assert_eq!(*BEKLEYEN_KAYIT.lock().unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn bulgu_2_devral_bekleyen_girisi_temizler() {
+        let _seri = TEST_SERI.lock().await;
+        sahte_bekleyen();
+        islem_yap("devral", "").await.unwrap();
+        assert!(BEKLEYEN.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn bulgu_3_motor_temizligi_tokio_icinde_panik_atmaz_ve_eski_nesli_gecersiz_kilar() {
+        let _seri = TEST_SERI.lock().await;
+        let nesil = MOTOR_NESLI.load(std::sync::atomic::Ordering::SeqCst);
+        onceki_motor_durumunu_temizle();
+        assert!(motor_gecerli(nesil).is_err());
+        let yeni = MOTOR_NESLI.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(motor_gecerli(yeni).is_ok());
     }
 }

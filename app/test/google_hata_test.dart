@@ -98,4 +98,11 @@ void main() {
       },
     );
   }
+  test('G7 eksik kayit hatasi G9a dusmeden mesaj verir', () {
+    expect(
+      hesapHataMesaji(PlatformException(code: 'G7')),
+      'Kaydedilmiş giriş bulunamadı. Yeniden bağlanmak için dokun.',
+    );
+    expect(GoogleHatasi.cevir(PlatformException(code: 'G7')).kod, 'G7');
+  });
 }

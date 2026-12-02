@@ -7,10 +7,12 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _Kasa implements OturumKasasi {
   String? veri = 'kayitli';
+  bool yazHata = false;
   @override
   Future<String?> oku() async => veri;
   @override
   Future<void> yaz(String value) async {
+    if (yazHata) throw StateError('kasa yazilamadi');
     veri = value;
   }
 
@@ -61,6 +63,41 @@ void main() {
       servis.dispose();
     },
   );
+
+  testWidgets('elle giriş iptal edilince eski kayıt sessizce geri gelir', (tester) async {
+    var deneme = 0;
+    final servis = olustur(_Kasa(), (op, _) async {
+      if (op == 'geriYukle') {
+        if (++deneme == 1) throw StateError('(G5)');
+        return '{"ad":"Eski"}';
+      }
+      if (op == 'baslat') throw StateError('(G1)');
+      return '{}';
+    });
+    await servis.geriYukle();
+    await expectLater(servis.girisYap(), throwsA(isA<HesapHatasi>()));
+    await tester.pump(const Duration(seconds: 10));
+    expect(servis.hesap?.ad, 'Eski');
+    servis.dispose();
+  });
+
+  testWidgets('liste yenilemesi yeni oturumu yazdıktan sonra onaylar', (tester) async {
+    final kasa = _Kasa();
+    var onay = false;
+    final servis = olustur(kasa, (op, veri) async {
+      if (op == 'geriYukle') return '{"ad":"Eski"}';
+      if (op == 'liste') return '{"cihazlar":[],"oturum":"yeni","kayitNo":3}';
+      expect(op, 'kayitOnay');
+      expect(kasa.veri, 'yeni');
+      expect(veri, '3');
+      onay = true;
+      return '{}';
+    });
+    await servis.geriYukle();
+    expect(await servis.bilgisayarlarim(), isEmpty);
+    expect(onay, isTrue);
+    servis.dispose();
+  });
 
   testWidgets('heartbeat ağ hatasında hesabı korur ve yeniden dener', (
     tester,
@@ -265,7 +302,7 @@ void main() {
     servis.dispose();
   });
 
-  testWidgets('Windows geriYukle kilitte tamamlanirken girisYap duraklat ile G9 kilidini onler', (
+  testWidgets('Windows geriYukle kilitte tamamlanirken girisYap hostu durdurmadan hesabi devralir', (
     tester,
   ) async {
     final kasa = _Kasa();
@@ -281,7 +318,7 @@ void main() {
             await geriYukleKapisi.future;
             rustHesapAcik = true;
             return '{"ad":"Eski","eposta":"eski@x.y","oturum":"eski"}';
-          case 'duraklat':
+          case 'devral':
             rustHesapAcik = false;
             return '{}';
           case 'iptal':
@@ -314,7 +351,177 @@ void main() {
     await Future.wait([arka, giris]);
 
     expect(servis.hesap?.eposta, 'yeni@x.y');
-    expect(ops, ['geriYukle', 'duraklat', 'baslat', 'tamamla']);
+    expect(ops, ['geriYukle', 'devral', 'baslat', 'tamamla']);
+    servis.dispose();
+  });
+
+  testWidgets('surmekte olan geriYukle elle giris tarafindan devralinip iptal edilince sessizce tekrar gelir', (
+    tester,
+  ) async {
+    final kasa = _Kasa();
+    final kapi = Completer<void>();
+    var deneme = 0;
+    final servis = GercekHesapServisi(
+      kasa: kasa,
+      islem: (op, _) async {
+        if (op == 'geriYukle') {
+          if (++deneme == 1) {
+            await kapi.future;
+            return '{"ad":"Eski"}';
+          }
+          return '{"ad":"Eski","oturum":"yeni"}';
+        }
+        if (op == 'baslat') throw StateError('(G1)');
+        return '{}';
+      },
+      googleBaglan: (_) => const Stream<IzleyiciOlay>.empty(),
+      kes: () async {},
+      hostOlaylari: const Stream<HostOlay>.empty(),
+      platformGirisi: (nonce, {bool sessiz = false}) async =>
+          throw StateError('Masaüstü'),
+      tarayiciAc: (_) async => false,
+    );
+    final arka = servis.geriYukle();
+    await tester.pump();
+    final giris = expectLater(servis.girisYap(), throwsA(isA<HesapHatasi>()));
+    await tester.pump();
+    kapi.complete();
+    await Future.wait([arka, giris]);
+    expect(servis.hesap, isNull);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.idle();
+    expect(servis.hesap?.ad, 'Eski');
+    expect(kasa.veri, 'yeni');
+    servis.dispose();
+  });
+
+  testWidgets('geriYukle kasa yazma hatasinda hostu durdurmadan devral ile geri alir', (
+    tester,
+  ) async {
+    final kasa = _Kasa()..yazHata = true;
+    final ops = <String>[];
+    final servis = olustur(kasa, (op, _) async {
+      ops.add(op);
+      if (op == 'geriYukle') return '{"ad":"Eski","oturum":"yeni"}';
+      return '{}';
+    });
+    await servis.geriYukle();
+    expect(ops, ['geriYukle', 'devral']);
+    expect(kasa.veri, 'kayitli');
+    kasa.yazHata = false;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.idle();
+    expect(servis.hesap?.ad, 'Eski');
+    expect(kasa.veri, 'yeni');
+    servis.dispose();
+  });
+
+  testWidgets('gecici kasa okuma hatasi G9 nabizda hesabi ve kasayi korur, G7 ise cikis yapar', (
+    tester,
+  ) async {
+    final kasa = _Kasa();
+    var yenileDeneme = 0;
+    var cikisSayisi = 0;
+    final servis = olustur(kasa, (op, _) async {
+      if (op == 'yenile') {
+        if (++yenileDeneme == 1) throw StateError('Google işlemi tamamlanamadı (G9)');
+        return '{}';
+      }
+      if (op == 'cikis') {
+        cikisSayisi++;
+        return '{}';
+      }
+      return '{"ad":"Eski","oturum":"yeni"}';
+    });
+    await servis.geriYukle();
+    await tester.pump(const Duration(seconds: 60));
+    await tester.idle();
+    expect(servis.hesap, isNotNull);
+    expect(cikisSayisi, 0);
+    expect(kasa.veri, 'yeni');
+    await tester.pump(const Duration(seconds: 5));
+    await tester.idle();
+    expect(yenileDeneme, 2);
+    expect(servis.durum, isNull);
+    servis.dispose();
+
+    final kasaG7 = _Kasa();
+    final opsG7 = <String>[];
+    final servisG7 = olustur(kasaG7, (op, _) async {
+      opsG7.add(op);
+      if (op == 'yenile') throw StateError('Google işlemi tamamlanamadı (G7)');
+      return '{"ad":"Eski","oturum":"yeni"}';
+    });
+    await servisG7.geriYukle();
+    await tester.pump(const Duration(seconds: 60));
+    await tester.idle();
+    expect(servisG7.hesap, isNull);
+    expect(kasaG7.veri, isNull);
+    expect(opsG7, contains('cikis'));
+    expect(
+      servisG7.durum,
+      'Kaydedilmiş giriş bulunamadı. Yeniden bağlanmak için dokun.',
+    );
+    servisG7.dispose();
+  });
+
+  testWidgets('host hazir ve durdu olaylari ile acilis yarisi aninda nabiz gunceller', (
+    tester,
+  ) async {
+    final host = StreamController<HostOlay>.broadcast(sync: true);
+    final ops = <String>[];
+    final servis = GercekHesapServisi(
+      kasa: _Kasa(),
+      islem: (op, _) async {
+        ops.add(op);
+        if (op == 'geriYukle') return '{"ad":"PC","erisim":false}';
+        return '{}';
+      },
+      googleBaglan: (_) => const Stream<IzleyiciOlay>.empty(),
+      kes: () async {},
+      hostOlaylari: host.stream,
+      platformGirisi: (nonce, {bool sessiz = false}) async =>
+          throw StateError('Masaüstü'),
+      tarayiciAc: (_) async => false,
+    );
+    host.add(const HostOlay('hazir'));
+    await servis.geriYukle();
+    await tester.pump();
+    expect(ops, ['geriYukle', 'yenile']);
+    host.add(const HostOlay('durdu'));
+    await tester.pump();
+    expect(ops, ['geriYukle', 'yenile', 'yenile']);
+    servis.dispose();
+    await host.close();
+  });
+
+  testWidgets('girisYap sirasinda cikis yapilirsa sessiz geri yukleme yeniden planlanmaz', (
+    tester,
+  ) async {
+    final kasa = _Kasa();
+    final baslatKapisi = Completer<void>();
+    var geriYukleSayisi = 0;
+    final servis = olustur(kasa, (op, _) async {
+      if (op == 'geriYukle') {
+        geriYukleSayisi++;
+        throw StateError('(G5)');
+      }
+      if (op == 'baslat') {
+        await baslatKapisi.future;
+        throw StateError('(G1)');
+      }
+      return '{}';
+    });
+    await servis.geriYukle();
+    expect(geriYukleSayisi, 1);
+    final giris = expectLater(servis.girisYap(), throwsA(isA<HesapHatasi>()));
+    await tester.pump();
+    await servis.cikisYap();
+    baslatKapisi.complete();
+    await giris;
+    await tester.pump(const Duration(seconds: 20));
+    expect(geriYukleSayisi, 1);
+    expect(kasa.veri, isNull);
     servis.dispose();
   });
 }

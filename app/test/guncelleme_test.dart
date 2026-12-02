@@ -310,6 +310,164 @@ void main() {
     },
     skip: !Platform.isWindows,
   );
+  test(
+    'Windows kurucu .afu-restore-v2 varken baslatici yoksa cikis yapar ve exeyi acmaz',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('afudesk_ps_rec_nolauncher_');
+      try {
+        final target = Directory('${tmp.path}\\target')..createSync();
+        final work = Directory('${tmp.path}\\work')..createSync();
+        final stage = Directory('${work.path}\\stage')..createSync();
+        Directory('${target.path}\\.afu-restore-v2').createSync();
+        await File('${target.path}\\afudesk.exe').writeAsString('ESKI');
+        await File('${stage.path}\\afudesk.exe').writeAsString('YENI');
+        await File('${work.path}\\config.json').writeAsString(
+          jsonEncode({
+            'zip': '${work.path}\\paket.zip',
+            'target': target.path,
+            'exe': '${target.path}\\afudesk.exe',
+            'pid': 999999,
+          }),
+        );
+        final govde = windowsKurulum.substring(
+          0,
+          windowsKurulum.indexOf(r'if ($installFailed)'),
+        );
+        final secimBas = windowsKurulum.indexOf(r'$recovery =');
+        final secimSon = windowsKurulum.indexOf('# Yeni');
+        final secim = windowsKurulum.substring(secimBas, secimSon);
+        final logYol = '${work.path}\\started.txt';
+        final ps1 = File('${work.path}\\kur_rec.ps1');
+        await ps1.writeAsString(
+          '\ufeff$govde\n'
+          'function Start-Process { param(\$FilePath, \$ArgumentList, \$WorkingDirectory)\n'
+          '  Set-Content -LiteralPath "$logYol" -Value "\$FilePath|\$ArgumentList"\n'
+          '}\n'
+          '$secim\n',
+        );
+        final r = await Process.run('powershell.exe', [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          ps1.path,
+        ]);
+        expect(r.exitCode, 1, reason: '${r.stdout}\n${r.stderr}');
+        expect(File(logYol).existsSync(), isFalse);
+      } finally {
+        await tmp.delete(recursive: true);
+      }
+    },
+    skip: !Platform.isWindows,
+  );
+  test(
+    'Windows kurucu .afu-restore-v2 varken baslaticiyi skip-startup-check ile acar',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('afudesk_ps_rec_launcher_');
+      try {
+        final target = Directory('${tmp.path}\\target')..createSync();
+        final work = Directory('${tmp.path}\\work')..createSync();
+        final stage = Directory('${work.path}\\stage')..createSync();
+        Directory('${target.path}\\.afu-restore-v2').createSync();
+        await File('${target.path}\\afudesk.exe').writeAsString('ESKI');
+        await File('${target.path}\\AfuDeskLauncher.exe').writeAsString('LAUNCHER');
+        await File('${stage.path}\\afudesk.exe').writeAsString('YENI');
+        await File('${work.path}\\config.json').writeAsString(
+          jsonEncode({
+            'zip': '${work.path}\\paket.zip',
+            'target': target.path,
+            'exe': '${target.path}\\afudesk.exe',
+            'pid': 999999,
+          }),
+        );
+        final govde = windowsKurulum.substring(
+          0,
+          windowsKurulum.indexOf(r'if ($installFailed)'),
+        );
+        final secimBas = windowsKurulum.indexOf(r'$recovery =');
+        final secimSon = windowsKurulum.indexOf('# Yeni');
+        final secim = windowsKurulum.substring(secimBas, secimSon);
+        final logYol = '${work.path}\\started.txt';
+        final ps1 = File('${work.path}\\kur_rec.ps1');
+        await ps1.writeAsString(
+          '\ufeff$govde\n'
+          'function Start-Process { param(\$FilePath, \$ArgumentList, \$WorkingDirectory)\n'
+          '  Set-Content -LiteralPath "$logYol" -Value "\$FilePath|\$ArgumentList"\n'
+          '}\n'
+          '$secim\n',
+        );
+        final r = await Process.run('powershell.exe', [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          ps1.path,
+        ]);
+        expect(r.exitCode, 0, reason: '${r.stdout}\n${r.stderr}');
+        final baslatilan = (await File(logYol).readAsString()).trim();
+        expect(baslatilan, '${target.path}\\AfuDeskLauncher.exe|--skip-startup-check');
+      } finally {
+        await tmp.delete(recursive: true);
+      }
+    },
+    skip: !Platform.isWindows,
+  );
+  test(
+    'Windows kurucu AfuDeskLauncher.exeyi kurulum ve kurtarmada atomik degistirir',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('afudesk_ps_atomic_launcher_');
+      try {
+        final target = Directory('${tmp.path}\\target')..createSync();
+        final work = Directory('${tmp.path}\\work')..createSync();
+        final stage = Directory('${work.path}\\stage')..createSync();
+        final pending = Directory('${target.path}\\.afu-restore')..createSync();
+        await File('${target.path}\\afudesk.exe').writeAsString('ESKI_EXE');
+        await File('${target.path}\\AfuDeskLauncher.exe').writeAsString('ESKI_LAUNCHER');
+        await File('${pending.path}\\AfuDeskLauncher.exe').writeAsString('KURTARILAN_LAUNCHER');
+        await File('${stage.path}\\afudesk.exe').writeAsString('YENI_EXE');
+        await File('${stage.path}\\AfuDeskLauncher.exe').writeAsString('YENI_LAUNCHER');
+        await File('${work.path}\\config.json').writeAsString(
+          jsonEncode({
+            'zip': '${work.path}\\paket.zip',
+            'target': target.path,
+            'exe': '${target.path}\\afudesk.exe',
+            'pid': 999999,
+          }),
+        );
+        final govde = windowsKurulum.substring(
+          0,
+          windowsKurulum.indexOf(r'if ($installFailed)'),
+        );
+        final ps1 = File('${work.path}\\kur_atomic.ps1');
+        await ps1.writeAsString(
+          '\ufeff$govde\nif (-not \$updated -or \$installFailed) { exit 2 }\nexit 0\n',
+        );
+        final r = await Process.run('powershell.exe', [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          ps1.path,
+        ]);
+        expect(r.exitCode, 0, reason: '${r.stdout}\n${r.stderr}');
+        expect(await File('${target.path}\\AfuDeskLauncher.exe').readAsString(), 'YENI_LAUNCHER');
+        expect(await File('${target.path}\\afudesk.exe').readAsString(), 'YENI_EXE');
+        final kalintilar = target
+            .listSync()
+            .map((e) => e.uri.pathSegments.last)
+            .toList();
+        expect(kalintilar.any((n) => n.contains('.new.')), isFalse);
+        expect(File('${target.path}\\AfuDeskLauncher.exe.old').existsSync(), isTrue);
+        expect(Directory('${target.path}\\.afu-restore').existsSync(), isFalse);
+      } finally {
+        await tmp.delete(recursive: true);
+      }
+    },
+    skip: !Platform.isWindows,
+  );
   test('Prepare gizli pencere argumanlarini kullanir', () {
     expect(windowsPrepareArgumanlari('kur.ps1'), [
       '-NoProfile',
