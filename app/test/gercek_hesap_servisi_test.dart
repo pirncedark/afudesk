@@ -509,4 +509,199 @@ void main() {
       );
     },
   );
+  test(
+    'yerel cikis temizligi beklenirken girisYap baslatilirsa cikis atlanmaz ve G9 olmaz',
+    () async {
+      final kasa = _SahteKasa();
+      final platformKapisi = Completer<void>();
+      final kesKapisi = Completer<void>();
+      var rustHesapAcik = false;
+      var girisNo = 0;
+      final ops = <String>[];
+      final s = GercekHesapServisi(
+        kasa: kasa,
+        islem: (op, _) async {
+          ops.add(op);
+          switch (op) {
+            case 'baslat':
+              if (rustHesapAcik) {
+                throw StateError('Google işlemi tamamlanamadı (G9), yeniden giriş yap.');
+              }
+              return '{"url":"https://accounts.google.com/"}';
+            case 'tamamla':
+              girisNo++;
+              rustHesapAcik = true;
+              return '{"ad":"Google hesabın","oturum":"token-$girisNo"}';
+            case 'cikis':
+              rustHesapAcik = false;
+              return '{}';
+            default:
+              return '{}';
+          }
+        },
+        googleBaglan: (_) => const Stream.empty(),
+        kes: () async {
+          if (girisNo == 1 && !kesKapisi.isCompleted) {
+            await kesKapisi.future;
+          }
+        },
+        platformCikis: () async {
+          if (girisNo == 1 && !platformKapisi.isCompleted) {
+            await platformKapisi.future;
+          }
+        },
+        hostOlaylari: const Stream.empty(),
+        platformGirisi: (nonce, {bool sessiz = false}) async =>
+            throw StateError('Masaüstü'),
+        tarayiciAc: (_) async => true,
+      );
+      addTearDown(s.dispose);
+
+      await s.girisYap();
+      expect(s.hesap, isNotNull);
+      expect(kasa.sifreli, 'token-1');
+
+      final cikis = s.cikisYap();
+      await Future<void>.delayed(Duration.zero);
+      expect(s.hesap, isNull);
+      expect(ops.where((o) => o == 'cikis'), isEmpty);
+
+      final giris = s.girisYap();
+      await Future<void>.delayed(Duration.zero);
+      expect(ops.where((o) => o == 'baslat').length, 1);
+
+      platformKapisi.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(ops.where((o) => o == 'baslat').length, 1);
+
+      kesKapisi.complete();
+      await Future.wait([cikis, giris]);
+
+      expect(s.hesap, isNotNull);
+      expect(kasa.sifreli, 'token-2');
+      expect(ops, ['baslat', 'tamamla', 'cikis', 'baslat', 'tamamla']);
+    },
+  );
+
+  test(
+    'G6 cikisinda yerel kes beklenirken girisYap baslarsa cikis yine cagrilir ve G9 vermez',
+    () async {
+      final kasa = _SahteKasa();
+      final h = StreamController<HostOlay>.broadcast(sync: true);
+      final kesKapisi = Completer<void>();
+      final cikisKapisi = Completer<void>();
+      var rustHesapAcik = false;
+      var girisNo = 0;
+      var yenileHata = true;
+      final ops = <String>[];
+      final s = GercekHesapServisi(
+        kasa: kasa,
+        islem: (op, _) async {
+          ops.add(op);
+          switch (op) {
+            case 'baslat':
+              if (rustHesapAcik) {
+                throw StateError('Google işlemi tamamlanamadı (G9), yeniden giriş yap.');
+              }
+              return '{"url":"https://accounts.google.com/"}';
+            case 'tamamla':
+              girisNo++;
+              rustHesapAcik = true;
+              return '{"ad":"Google hesabın","oturum":"token-$girisNo"}';
+            case 'yenile':
+              if (yenileHata) throw StateError('Google izni sona erdi (G6)');
+              return '{}';
+            case 'cikis':
+              rustHesapAcik = false;
+              await cikisKapisi.future;
+              return '{}';
+            default:
+              return '{}';
+          }
+        },
+        googleBaglan: (_) => const Stream.empty(),
+        kes: () async {
+          if (!kesKapisi.isCompleted) await kesKapisi.future;
+        },
+        hostOlaylari: h.stream,
+        platformGirisi: (nonce, {bool sessiz = false}) async =>
+            throw StateError('Masaüstü'),
+        tarayiciAc: (_) async => true,
+      );
+      addTearDown(() async {
+        s.dispose();
+        await h.close();
+      });
+
+      await s.girisYap();
+      h.add(const HostOlay('hazir'));
+      await Future<void>.delayed(Duration.zero);
+      expect(s.hesap, isNull);
+
+      yenileHata = false;
+      final giris = s.girisYap();
+      await Future<void>.delayed(Duration.zero);
+      kesKapisi.complete();
+      await giris;
+
+      expect(s.hesap, isNotNull);
+      expect(kasa.sifreli, 'token-2');
+      expect(ops.indexOf('cikis'), lessThan(ops.lastIndexOf('baslat')));
+
+      cikisKapisi.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(s.hesap, isNotNull);
+      expect(kasa.sifreli, 'token-2');
+      expect(s.durum, isNull);
+    },
+  );
+
+  test(
+    'yerel cikis temizligi beklenirken araya duraklat girerse girisYap acilmaz ama cikis cagrilir',
+    () async {
+      final kasa = _SahteKasa();
+      final kesKapisi = Completer<void>();
+      var hostBaslatSayisi = 0;
+      final ops = <String>[];
+      final s = GercekHesapServisi(
+        kasa: kasa,
+        islem: (op, _) async {
+          ops.add(op);
+          if (op == 'baslat') return '{"url":"https://accounts.google.com/"}';
+          if (op == 'tamamla') return '{"ad":"Google hesabın","oturum":"token-1"}';
+          return '{}';
+        },
+        googleBaglan: (_) => const Stream.empty(),
+        kes: () async {
+          if (!kesKapisi.isCompleted) await kesKapisi.future;
+        },
+        hostBaslat: () => hostBaslatSayisi++,
+        hostOlaylari: const Stream.empty(),
+        platformGirisi: (nonce, {bool sessiz = false}) async =>
+            throw StateError('Masaüstü'),
+        tarayiciAc: (_) async => true,
+      );
+      addTearDown(s.dispose);
+
+      await s.girisYap();
+      expect(hostBaslatSayisi, 1);
+
+      final cikis = s.cikisYap();
+      await Future<void>.delayed(Duration.zero);
+      final giris = s.girisYap();
+      await Future<void>.delayed(Duration.zero);
+
+      final duraklat = s.duraklat();
+      kesKapisi.complete();
+      await Future.wait([cikis, giris, duraklat]);
+
+      expect(s.hesap, isNull);
+      expect(hostBaslatSayisi, 1);
+      expect(ops, contains('cikis'));
+      expect(
+        s.durum,
+        'Bağlantılar durduruldu; devam etmek için uygulamayı yeniden aç.',
+      );
+    },
+  );
 }

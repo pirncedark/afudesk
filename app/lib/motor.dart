@@ -527,7 +527,9 @@ class RustMotor implements Motor {
       } finally {
         if (identical(_hostDurdurUcus, islem)) _hostDurdurUcus = null;
       }
-      if (!_hostOlay.isClosed) _hostOlay.add(const HostOlay('durdu'));
+      if (!_arkaPlan && !_kodEkraniAcik && !_hostOlay.isClosed) {
+        _hostOlay.add(const HostOlay('durdu'));
+      }
     }
   }
 

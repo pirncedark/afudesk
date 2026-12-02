@@ -152,6 +152,11 @@ class SahteMotor implements Motor {
       if (o.tur == 'hazir') _sonHazir = o;
       if (o.tur == 'baglandi') _bagli = o;
       if (o.tur == 'koptu') _bagli = null;
+      if (o.tur == 'durdu') {
+        _sonHazir = null;
+        _bagli = null;
+        _arkaPlanAcik = false;
+      }
     }, onError: (Object _) {});
   }
 

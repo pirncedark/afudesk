@@ -357,4 +357,49 @@ void main() {
       await tester.pump();
     },
   );
+  testWidgets(
+    'RustMotor arkaPlanDuraklat bitmeden hostBaslat acilirsa gecikmis durdu olayi yayinlanmaz',
+    (tester) async {
+      final durdurKapisi = Completer<void>();
+      final akislar = <StreamController<HostOlay>>[];
+      final olaylar = <String>[];
+      final motor = RustMotor(
+        varsayilanCihazAdi: () => 'TEST-PC',
+        ayarOku: (_) async => null,
+        ayarYaz: (_, _) async {},
+        hostKodAcIslemi: ({required acik}) {},
+        hostDurdurIslemi: () => durdurKapisi.future,
+        hostBaslatAkisi: ({required ad, required parola, required upnp}) {
+          final c = StreamController<HostOlay>(sync: true);
+          akislar.add(c);
+          return c.stream;
+        },
+      );
+      final abonelik = motor.hostOlaylari.listen((o) => olaylar.add(o.tur));
+
+      motor.arkaPlanBaslat();
+      await tester.pump();
+      final durdur = motor.arkaPlanDuraklat();
+      await tester.pump();
+      final ekran = motor.hostBaslat(ad: 'TEST-PC').listen((_) {});
+      await tester.pump();
+
+      durdurKapisi.complete();
+      await durdur;
+      await tester.pump();
+      expect(olaylar, isNot(contains('durdu')));
+
+      akislar.last.add(const HostOlay('hazir', kod: 'k2', parola: 'p'));
+      await tester.pump();
+      expect(olaylar, contains('hazir'));
+
+      for (final c in akislar) {
+        unawaited(c.close());
+      }
+      unawaited(abonelik.cancel());
+      unawaited(ekran.cancel());
+      unawaited(motor.dispose());
+      await tester.pump();
+    },
+  );
 }

@@ -24,7 +24,7 @@ class BaglantiVerSayfasi extends StatefulWidget {
   State<BaglantiVerSayfasi> createState() => _BaglantiVerDurum();
 }
 
-enum _Asama { hazirlaniyor, bekliyor, bagli, hata }
+enum _Asama { hazirlaniyor, bekliyor, bagli, durdu, hata }
 
 class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
   StreamSubscription<HostOlay>? _abonelik;
@@ -55,7 +55,7 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
     _baslat();
     _tazele();
     _sayac = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (t.tick % 15 == 0) _tazele();
+      if (t.tick % 15 == 0 && _asama != _Asama.durdu) _tazele();
       if (mounted && _asama == _Asama.bekliyor) setState(() {});
     });
   }
@@ -155,6 +155,22 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
         _mesaj(o.metin);
         // Host yeni kod üretecek ('hazir' gelecek).
         setState(() => _asama = _Asama.hazirlaniyor);
+      case 'durdu':
+        setState(() {
+          _asama = _Asama.durdu;
+          _kod = '';
+          _parola = '';
+          _erisim = '';
+          _hata = '';
+          _bagliAd = '';
+          _bagliKontrol = false;
+          _bagliPano = false;
+          _bagliDosya = false;
+          _alinanlar.clear();
+          _bagliOyunKolu = false;
+          _kolSurucusuYok = false;
+        });
+        _mesaj(o.metin);
       case 'hata':
         setState(() {
           _asama = _Asama.hata;
@@ -382,6 +398,38 @@ class _BaglantiVerDurum extends State<BaglantiVerSayfasi> {
                 ),
               ],
             ),
+          ),
+        );
+      case _Asama.durdu:
+        return CamKatman.arka(
+          key: const Key('ver_durdu'),
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              Icon(
+                Icons.pause_circle_outline_rounded,
+                color: cam.ikincilMetin,
+                size: 40,
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Bağlantı durduruldu',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Yeni bağlantılar şu anda kapalı.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: cam.ikincilMetin),
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                key: const Key('ver_yeniden_baslat'),
+                onPressed: _baslat,
+                child: const Text('Yeniden başlat'),
+              ),
+            ],
           ),
         );
       case _Asama.hata:

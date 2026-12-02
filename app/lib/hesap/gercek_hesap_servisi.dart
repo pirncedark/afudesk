@@ -121,6 +121,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   final Future<void> Function(Duration) bekle;
   Duration? sonBaglanmaSuresi;
   Future<void> _kasaSirasi = Future<void>.value();
+  Future<void>? _cikisOnTemizlik;
   String? durum;
   bool _kapali = false, _duraklatildi = false;
   int _oturumNesli = 0;
@@ -440,29 +441,43 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
   @override
   Future<void> girisYap() async {
     if (_hesap != null || (_mesgul && !_geriYukleniyor)) return;
+    final oncekiTemizlik = _cikisOnTemizlik;
     final kesilenGeriYukleme = _geriYukleniyor;
     final yenidenYukle = kesilenGeriYukleme || (_geriYukleme?.isActive ?? false);
     final bekleyenAdim = _geriYukleAdimi;
-    _oturumNesli++;
     if (kesilenGeriYukleme) {
       _geriYukleniyor = false;
     }
-    _yenileSirasi++;
-    _yeniliyor = false;
-    _yenileTekrar = false;
-    _duraklatildi = false;
-    hostBaslat?.call();
-    _geriYukleme?.cancel();
     _mesgul = true;
     final islem = ++_etkinIslem;
-    final nesil = _oturumNesli;
-    if (durum != null) {
-      durum = null;
-      _yayinla();
-    }
+    var basladi = false;
     var asama = 'baslat';
     var yenidenKur = false;
+    var nesil = _oturumNesli;
     try {
+      // Yerel cikis temizligi surerken baslat gonderilirse Rust HESAP kilidi G9 verir;
+      // once temizlik bitip 'cikis' cagrisinin baslatilmasini bekle.
+      if (oncekiTemizlik != null) {
+        final beklemeNesli = _oturumNesli;
+        try {
+          await oncekiTemizlik;
+        } catch (_) {}
+        if (_kapali || _oturumNesli != beklemeNesli || _hesap != null) {
+          return;
+        }
+      }
+      basladi = true;
+      nesil = ++_oturumNesli;
+      _yenileSirasi++;
+      _yeniliyor = false;
+      _yenileTekrar = false;
+      _duraklatildi = false;
+      hostBaslat?.call();
+      _geriYukleme?.cancel();
+      if (durum != null) {
+        durum = null;
+        _yayinla();
+      }
       if (kesilenGeriYukleme) {
         try {
           await platformIptal?.call();
@@ -492,6 +507,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
       if (nesil != _oturumNesli || _kapali) return;
       await _kimligiAl(identity, nesil);
     } catch (hata) {
+      if (!basladi) rethrow;
       final tani = GoogleHatasi.cevir(hata, asama: asama);
       // Diagnostics must not delay cancellation or keep the UI busy on failure.
       unawaited(_taniKaydet(tani));
@@ -508,7 +524,7 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     } finally {
       if (_etkinIslem == islem) {
         _mesgul = false;
-        if (yenidenKur && _oturumGecerli(nesil)) {
+        if (basladi && yenidenKur && _oturumGecerli(nesil)) {
           _sessizTekrar();
           _yayinla();
         }
@@ -787,6 +803,9 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
 
   @override
   Future<void> cikisYap() async {
+    final oncekiTemizlik = _cikisOnTemizlik;
+    final hazir = Completer<void>();
+    _cikisOnTemizlik = hazir.future;
     final nesil = ++_oturumNesli;
     _baglantiNesli++;
     _geriYukleme?.cancel();
@@ -797,6 +816,11 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
     _giden = null;
     _yayinla();
     try {
+      if (oncekiTemizlik != null) {
+        try {
+          await oncekiTemizlik;
+        } catch (_) {}
+      }
       try {
         await _kasada(() async {
           if (nesil == _oturumNesli) await kasa?.sil();
@@ -813,10 +837,18 @@ class GercekHesapServisi extends HesapServisi with WidgetsBindingObserver {
         }
       }
     } finally {
+      late final Future<dynamic> cikisUcusu;
       try {
-        if (nesil == _oturumNesli) {
-          await _cagir('cikis');
+        try {
+          // Nesil degisse de Rust HESAP kilidi temizlenmeli; UI yan etkileri nesille korunur.
+          cikisUcusu = _cagir('cikis');
+        } finally {
+          if (!hazir.isCompleted) hazir.complete();
+          if (identical(_cikisOnTemizlik, hazir.future)) {
+            _cikisOnTemizlik = null;
+          }
         }
+        await cikisUcusu;
       } finally {
         if (nesil == _oturumNesli) {
           _giden = null;
