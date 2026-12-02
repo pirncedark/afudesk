@@ -105,7 +105,7 @@ pub fn oku(
                     .unwrap_or_else(|| g.value(Axis::RightZ));
                 durum = Some(KolDurumu {
                     slot: 0,
-                    sira,
+                    sira: 0,
                     dugmeler,
                     sol_x: eksen(g.value(Axis::LeftStickX)),
                     sol_y: eksen(g.value(Axis::LeftStickY)),
@@ -115,19 +115,13 @@ pub fn oku(
                     sag_tetik: tetik(sag_tetik),
                 });
             }
-            if durum != son {
-                if durum.is_some() {
+            if let Some((k, algilandi)) = sonraki_gonderim(durum, &mut son, &mut sira) {
+                if algilandi {
                     let _ = olay.send(());
                 }
-                // Fiziksel kol çıkarıldıysa host'ta tuş basılı kalmasın: nötr durum gönder.
-                let gonderilecek = durum.clone().or_else(|| son.as_ref().map(|_| notr_durum(sira)));
-                if let Some(k) = gonderilecek {
-                    if tx.blocking_send(Girdi::Kol(k)).is_err() {
-                        return;
-                    }
+                if tx.blocking_send(Girdi::Kol(k)).is_err() {
+                    return;
                 }
-                son = durum;
-                sira = sira.wrapping_add(1);
             }
             son_gonderim = std::time::Instant::now();
         }
@@ -135,8 +129,30 @@ pub fn oku(
     }
 }
 
+/// Düğme, tetik veya eksen değiştiyse gönderilecek durumu (sıra sonradan eklenerek) döner.
+pub(crate) fn sonraki_gonderim(
+    durum: Option<KolDurumu>,
+    son: &mut Option<KolDurumu>,
+    sira: &mut u32,
+) -> Option<(KolDurumu, bool)> {
+    let karsilastirma = durum.map(|mut d| {
+        d.sira = 0;
+        d
+    });
+    if karsilastirma == *son {
+        return None;
+    }
+    let algilandi = karsilastirma.is_some();
+    // Fiziksel kol çıkarıldıysa host'ta tuş basılı kalmasın: nötr durum gönder.
+    let mut gonderilecek = karsilastirma.clone().or_else(|| son.as_ref().map(|_| notr_durum(0)))?;
+    gonderilecek.sira = *sira;
+    *son = karsilastirma;
+    *sira = sira.wrapping_add(1);
+    Some((gonderilecek, algilandi))
+}
+
 /// Hiçbir düğmeye basılmamış, eksenler ortada kol durumu.
-fn notr_durum(sira: u32) -> KolDurumu {
+pub(crate) fn notr_durum(sira: u32) -> KolDurumu {
     KolDurumu {
         slot: 0,
         sira,
@@ -180,5 +196,33 @@ mod testler {
             sag_tetik: 6,
         };
         assert_eq!(d.dugmeler, 0x1001);
+    }
+    #[test]
+    fn hareketsiz_kol_tekrar_gonderilmez_ve_algilandi_olayi_uretilmez() {
+        let mut son = None;
+        let mut sira = 0u32;
+        let bos = KolDurumu { sira: 99, ..notr_durum(0) };
+        assert_eq!(
+            sonraki_gonderim(Some(bos.clone()), &mut son, &mut sira),
+            Some((notr_durum(0), true))
+        );
+        // Aynı hareketsiz durum sıra artmış olsa bile tekrar algılanıp gönderilmez.
+        assert_eq!(sonraki_gonderim(Some(bos), &mut son, &mut sira), None);
+        assert_eq!(sira, 1);
+
+        let basili = KolDurumu { dugmeler: 0x1000, ..notr_durum(0) };
+        assert_eq!(
+            sonraki_gonderim(Some(basili.clone()), &mut son, &mut sira),
+            Some((KolDurumu { sira: 1, dugmeler: 0x1000, ..notr_durum(0) }, true))
+        );
+        assert_eq!(sonraki_gonderim(Some(basili), &mut son, &mut sira), None);
+        assert_eq!(sira, 2);
+
+        // Kol çıkarılınca tek kez nötr durum gider, algılandı olayı gitmez.
+        assert_eq!(
+            sonraki_gonderim(None, &mut son, &mut sira),
+            Some((notr_durum(2), false))
+        );
+        assert_eq!(sonraki_gonderim(None, &mut son, &mut sira), None);
     }
 }

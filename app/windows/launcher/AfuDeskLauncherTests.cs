@@ -637,7 +637,7 @@ namespace AfuDeskLauncherTests
                         threw = true;
                     }
                     AssertTrue(threw, "Failure must propagate");
-                    string pending = Path.Combine(target, UpdateApplier.PendingRestoreDirName, "data.bin");
+                    string pending = Path.Combine(target, UpdateApplier.TransactionDir, "backup", "data.bin");
                     AssertTrue(File.Exists(pending), "Failed restore must be kept as pending backup");
                     AssertEquals("v1-data", File.ReadAllText(pending, Encoding.UTF8), "Pending backup holds old data");
                     AssertEquals("v1-exe", File.ReadAllText(Path.Combine(target, "afudesk.exe"), Encoding.UTF8), "Other files restored despite one failure");
@@ -1307,6 +1307,300 @@ namespace AfuDeskLauncherTests
             finally { DeleteDirSafe(appDir); }
         }
 
+        private static void CopyDirectoryRecursive(string srcDir, string dstDir)
+        {
+            Directory.CreateDirectory(dstDir);
+            foreach (string file in Directory.GetFiles(srcDir, "*", SearchOption.AllDirectories))
+            {
+                string normalizedSrc = Path.GetFullPath(srcDir).TrimEnd('\\', '/');
+                string rel = Path.GetFullPath(file).Substring(normalizedSrc.Length + 1);
+                string dst = Path.Combine(dstDir, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                File.Copy(file, dst, true);
+            }
+        }
+
+        private static void Test_Startup_DefersLaunchUntilPendingRestoreCompletes()
+        {
+            string appDir = CreateTempDir();
+            try
+            {
+                string backups = Path.Combine(appDir, UpdateApplier.TransactionDir, "backup");
+                Directory.CreateDirectory(backups);
+                File.WriteAllText(Path.Combine(backups, "data.dll"), "v1-data", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "v1-exe", Encoding.UTF8);
+                string dll = Path.Combine(appDir, "data.dll");
+                File.WriteAllText(dll, "v2-data", Encoding.UTF8);
+
+                using (var srv = new LocalHttpServer(_ => new LocalHttpServer.HttpResult(500, "text/plain", new byte[0])))
+                {
+                    // NoWatch mode: locked pending restore must NOT hang and must NOT start mismatched exe+dll.
+                    using (new FileStream(dll, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        MockProcessHost hostNoWatch = new MockProcessHost();
+                        LauncherOptions optsNoWatch = new LauncherOptions
+                        {
+                            AppDir = appDir,
+                            ApiUrl = srv.BaseUrl + "/releases/latest",
+                            SkipStartupCheck = true,
+                            NoWatch = true
+                        };
+                        new LauncherService(optsNoWatch, hostNoWatch).RunWithPeriodicChecks();
+                        AssertTrue(hostNoWatch.StartCount == 0, "App must not start while pending restore DLL is locked (NoWatch)");
+                    }
+
+                    // Recreate locked pending restore and verify watch mode waits until unlocked, restores, then starts.
+                    Directory.CreateDirectory(backups);
+                    File.WriteAllText(Path.Combine(backups, "data.dll"), "v1-data", Encoding.UTF8);
+                    File.WriteAllText(dll, "v2-data", Encoding.UTF8);
+
+                    MockProcessHost host = new MockProcessHost();
+                    LauncherOptions opts = new LauncherOptions
+                    {
+                        AppDir = appDir,
+                        ApiUrl = srv.BaseUrl + "/releases/latest",
+                        SkipStartupCheck = true,
+                        CheckIntervalMs = 200
+                    };
+                    LauncherService svc = new LauncherService(opts, host);
+                    FileStream lockStream = new FileStream(dll, FileMode.Open, FileAccess.Read, FileShare.None);
+                    using (CancellationTokenSource cts = new CancellationTokenSource())
+                    {
+                        Thread runner = new Thread(() => svc.RunWithPeriodicChecks(cts.Token));
+                        runner.IsBackground = true;
+                        runner.Start();
+                        try
+                        {
+                            Thread.Sleep(700);
+                            AssertTrue(host.StartCount == 0, "App must remain deferred while DLL is locked on startup");
+                        }
+                        finally
+                        {
+                            lockStream.Dispose();
+                        }
+
+                        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+                        while (host.StartCount < 1 && DateTime.UtcNow < deadline) Thread.Sleep(25);
+                        cts.Cancel();
+                        host.ReleaseAllLocks();
+                        AssertTrue(runner.Join(5000), "Launcher exited cleanly");
+                        AssertTrue(host.StartCount == 1, "App started once pending restore completed");
+                        AssertEquals("v1-data", File.ReadAllText(dll, Encoding.UTF8), "DLL restored before startup launch");
+                    }
+                }
+            }
+            finally { DeleteDirSafe(appDir); }
+        }
+
+        private static void Test_PeriodicCheck_DefersRestartUntilPendingRestoreCompletes()
+        {
+            string appDir = CreateTempDir();
+            try
+            {
+                string dll = Path.Combine(appDir, "data.dll");
+                File.WriteAllText(Path.Combine(appDir, "afudesk.exe"), "v1-exe", Encoding.UTF8);
+                File.WriteAllText(dll, "v1-data", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(appDir, "version.json"), "{\"version\":\"1.10.16\",\"last_check\":0}", Encoding.UTF8);
+
+                string sha;
+                byte[] zipBytes = CreatePackageZip(new Dictionary<string, string>
+                {
+                    { "afudesk.exe", "v2-exe" },
+                    { "data.dll", "v2-data" }
+                }, out sha);
+
+                int phase = 0;
+                LocalHttpServer srv = null;
+                srv = new LocalHttpServer(path =>
+                {
+                    if (path == "/releases/latest")
+                    {
+                        string tag = Volatile.Read(ref phase) == 0 ? "v1.10.16" : "v1.10.25";
+                        string json = BuildReleaseJson(tag, srv.BaseUrl, zipBytes.Length, false, false, true);
+                        return new LocalHttpServer.HttpResult(200, "application/json", Encoding.UTF8.GetBytes(json));
+                    }
+                    if (path == "/download/v1.10.25/AfuDesk-windows-x64.zip")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "application/zip", zipBytes);
+                    }
+                    if (path == "/download/v1.10.25/AfuDesk-windows-x64.zip.sha256")
+                    {
+                        return new LocalHttpServer.HttpResult(200, "text/plain", Encoding.UTF8.GetBytes(sha + "  AfuDesk-windows-x64.zip\n"));
+                    }
+                    return new LocalHttpServer.HttpResult(404, "text/plain", new byte[0]);
+                });
+
+                FileStream dllLock = null;
+                bool lockTaken = false;
+                try
+                {
+                    using (srv)
+                    {
+                        MockProcessHost host = new MockProcessHost();
+                        LauncherOptions opts = new LauncherOptions
+                        {
+                            SkipPayloadVersionCheck = true,
+                            AppDir = appDir,
+                            ApiUrl = srv.BaseUrl + "/releases/latest",
+                            AllowedUrlPrefix = srv.BaseUrl + "/download/",
+                            CheckIntervalMs = 150,
+                            FileCopier = (s, d) =>
+                            {
+                                if (d.EndsWith("data.dll", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    if (!lockTaken)
+                                    {
+                                        File.Copy(s, d, true);
+                                        dllLock = new FileStream(d, FileMode.Open, FileAccess.Read, FileShare.None);
+                                        lockTaken = true;
+                                    }
+                                    throw new IOException("Simulated locked DLL blocking rollback");
+                                }
+                                File.Copy(s, d, true);
+                            }
+                        };
+                        LauncherService svc = new LauncherService(opts, host);
+                        using (CancellationTokenSource cts = new CancellationTokenSource())
+                        {
+                            Thread runner = new Thread(() => svc.RunWithPeriodicChecks(cts.Token));
+                            runner.IsBackground = true;
+                            runner.Start();
+
+                            DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+                            while (host.StartCount < 1 && DateTime.UtcNow < deadline) Thread.Sleep(20);
+                            AssertTrue(host.StartCount == 1, "Initial app started");
+                            Volatile.Write(ref phase, 1);
+
+                            string logPath = Path.Combine(appDir, "launcher.log");
+                            deadline = DateTime.UtcNow.AddSeconds(15);
+                            while (DateTime.UtcNow < deadline)
+                            {
+                                if (File.Exists(logPath) && File.ReadAllText(logPath, Encoding.UTF8).Contains("[PERIODIC ERROR]"))
+                                    break;
+                                Thread.Sleep(25);
+                            }
+                            AssertTrue(File.Exists(logPath) && File.ReadAllText(logPath, Encoding.UTF8).Contains("[PERIODIC ERROR]"), "Rollback failure logged");
+
+                            Thread.Sleep(600);
+                            AssertTrue(host.StartCount == 1, "Periodic restart must stay deferred while DLL rollback is pending");
+
+                            Volatile.Write(ref phase, 0);
+                            dllLock.Dispose();
+                            dllLock = null;
+
+                            AssertTrue(host.SecondStartEvent.Wait(8000), "App must restart once pending restore finishes");
+                            cts.Cancel();
+                            host.ReleaseAllLocks();
+                            AssertTrue(runner.Join(5000), "Runner exited cleanly");
+                            AssertEquals("v1-exe", File.ReadAllText(Path.Combine(appDir, "afudesk.exe"), Encoding.UTF8), "Exe rolled back");
+                            AssertEquals("v1-data", File.ReadAllText(dll, Encoding.UTF8), "DLL rolled back before restart");
+                        }
+                    }
+                }
+                finally
+                {
+                    if (dllLock != null) dllLock.Dispose();
+                }
+            }
+            finally { DeleteDirSafe(appDir); }
+        }
+
+        private static void Test_ApplyDirectoryWithRollback_LauncherNeverMissingDuringSelfReplacement()
+        {
+            string temp = CreateTempDir();
+            try
+            {
+                string src = Path.Combine(temp, "src");
+                string target = Path.Combine(temp, "target");
+                string backup = Path.Combine(temp, "backup");
+                Directory.CreateDirectory(src);
+                Directory.CreateDirectory(target);
+
+                string targetLauncher = Path.Combine(target, "AfuDeskLauncher.exe");
+                File.WriteAllText(Path.Combine(target, "afudesk.exe"), "v1-exe", Encoding.UTF8);
+                File.WriteAllText(targetLauncher, "v1-launcher", Encoding.UTF8);
+
+                File.WriteAllText(Path.Combine(src, "afudesk.exe"), "v2-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(src, "AfuDeskLauncher.exe"), "v2-launcher", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(src, "zzz_after.bin"), "v2-after", Encoding.UTF8);
+
+                bool alwaysPresent = true;
+                UpdateApplier.ApplyDirectoryWithRollback(src, target, backup, (s, d) =>
+                {
+                    if (!File.Exists(targetLauncher)) alwaysPresent = false;
+                    File.Copy(s, d, true);
+                    if (!File.Exists(targetLauncher)) alwaysPresent = false;
+                });
+                AssertTrue(alwaysPresent, "AfuDeskLauncher.exe must never be absent at any point during update");
+                AssertEquals("v2-launcher", File.ReadAllText(targetLauncher, Encoding.UTF8), "Launcher atomically updated");
+
+                // Simulate crash right after atomic swap while backup + staged tmp still exist.
+                string tx = Path.Combine(target, UpdateApplier.TransactionDir);
+                string txBackup = Path.Combine(tx, "backup");
+                Directory.CreateDirectory(txBackup);
+                File.WriteAllText(Path.Combine(txBackup, "AfuDeskLauncher.exe"), "v1-launcher", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(tx, "launcher.tmp"), "partial-tmp", Encoding.UTF8);
+                AssertTrue(UpdateApplier.CompletePendingRestore(target) == 0, "Interrupted launcher recovery completes");
+                AssertEquals("v1-launcher", File.ReadAllText(targetLauncher, Encoding.UTF8), "Launcher recovered to v1");
+                AssertTrue(!Directory.Exists(tx), "Transaction dir cleaned after recovery");
+            }
+            finally { DeleteDirSafe(temp); }
+        }
+
+        private static void Test_CrashMidUpdate_NextStartupDeletesNewlyCreatedFilesAndRestoresBackup()
+        {
+            string temp = CreateTempDir();
+            try
+            {
+                string src = Path.Combine(temp, "src");
+                string target = Path.Combine(temp, "target");
+                string backup = Path.Combine(temp, "backup");
+                string crashedSnapshot = Path.Combine(temp, "crashed");
+                Directory.CreateDirectory(src);
+                Directory.CreateDirectory(target);
+
+                File.WriteAllText(Path.Combine(target, "afudesk.exe"), "v1-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(src, "aaa_new.dll"), "v2-new-dll", Encoding.UTF8);
+                Directory.CreateDirectory(Path.Combine(src, "sub"));
+                File.WriteAllText(Path.Combine(src, "sub", "added.dat"), "v2-nested-new", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(src, "afudesk.exe"), "v2-exe", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(src, "zzz_fail.bin"), "v2-fail", Encoding.UTF8);
+
+                bool markerPersistedBeforeCopy = false;
+                bool snapshotTaken = false;
+                try
+                {
+                    UpdateApplier.ApplyDirectoryWithRollback(src, target, backup, (s, d) =>
+                    {
+                        if (d.EndsWith("aaa_new.dll", StringComparison.OrdinalIgnoreCase))
+                        {
+                            markerPersistedBeforeCopy = File.Exists(
+                                Path.Combine(target, UpdateApplier.TransactionDir, "created", "aaa_new.dll"));
+                        }
+                        if (d.EndsWith("zzz_fail.bin", StringComparison.OrdinalIgnoreCase))
+                        {
+                            CopyDirectoryRecursive(target, crashedSnapshot);
+                            snapshotTaken = true;
+                            throw new IOException("Simulated crash before zzz_fail");
+                        }
+                        File.Copy(s, d, true);
+                    });
+                }
+                catch (IOException) { }
+
+                AssertTrue(markerPersistedBeforeCopy, "Persistent created marker must exist before writing new file");
+                AssertTrue(snapshotTaken, "Crashed mid-update snapshot captured");
+
+                // On next startup after an ungraceful termination, CompletePendingRestore runs on the crashed directory.
+                AssertTrue(UpdateApplier.CompletePendingRestore(crashedSnapshot) == 0, "Crash recovery completes");
+                AssertEquals("v1-exe", File.ReadAllText(Path.Combine(crashedSnapshot, "afudesk.exe"), Encoding.UTF8), "Existing exe restored after crash");
+                AssertTrue(!File.Exists(Path.Combine(crashedSnapshot, "aaa_new.dll")), "Newly added root file deleted on crash recovery");
+                AssertTrue(!File.Exists(Path.Combine(crashedSnapshot, "sub", "added.dat")), "Newly added nested file deleted on crash recovery");
+                AssertTrue(!Directory.Exists(Path.Combine(crashedSnapshot, UpdateApplier.TransactionDir)), "Transaction dir cleaned up");
+            }
+            finally { DeleteDirSafe(temp); }
+        }
+
         public static int Main(string[] args)
         {
             var tests = new List<KeyValuePair<string, Action>>
@@ -1333,7 +1627,11 @@ namespace AfuDeskLauncherTests
                 new KeyValuePair<string, Action>("OfflineOrHttp500_StillLaunchesExistingApp", Test_OfflineOrHttp500_StillLaunchesExistingApp),
                 new KeyValuePair<string, Action>("ConsecutiveUpdates_WhileLauncherOldLocked_Succeeds", Test_ConsecutiveUpdates_WhileLauncherOldLocked_Succeeds),
                 new KeyValuePair<string, Action>("SkipStartupCheck_CleansOldLauncherAndLaunchesWithoutApiCall", Test_SkipStartupCheck_CleansOldLauncherAndLaunchesWithoutApiCall),
-                new KeyValuePair<string, Action>("RunCheckOnce_ReturnsNonZeroOnErrorAndZeroOnSuccess", Test_RunCheckOnce_ReturnsNonZeroOnErrorAndZeroOnSuccess)
+                new KeyValuePair<string, Action>("RunCheckOnce_ReturnsNonZeroOnErrorAndZeroOnSuccess", Test_RunCheckOnce_ReturnsNonZeroOnErrorAndZeroOnSuccess),
+                new KeyValuePair<string, Action>("Startup_DefersLaunchUntilPendingRestoreCompletes", Test_Startup_DefersLaunchUntilPendingRestoreCompletes),
+                new KeyValuePair<string, Action>("PeriodicCheck_DefersRestartUntilPendingRestoreCompletes", Test_PeriodicCheck_DefersRestartUntilPendingRestoreCompletes),
+                new KeyValuePair<string, Action>("ApplyDirectoryWithRollback_LauncherNeverMissingDuringSelfReplacement", Test_ApplyDirectoryWithRollback_LauncherNeverMissingDuringSelfReplacement),
+                new KeyValuePair<string, Action>("CrashMidUpdate_NextStartupDeletesNewlyCreatedFilesAndRestoresBackup", Test_CrashMidUpdate_NextStartupDeletesNewlyCreatedFilesAndRestoresBackup)
             };
 
             int passed = 0;

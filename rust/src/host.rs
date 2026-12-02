@@ -256,6 +256,21 @@ async fn baslat_geri_yuklemeyle(
     fabrika: Arc<dyn Fabrika>,
     geri_yukle: impl FnOnce() -> Result<()> + Send + 'static,
 ) -> Result<Host> {
+    baslat_ayarli(
+        ayar,
+        fabrika,
+        geri_yukle,
+        Arc::new(crate::terminal::yeni_terminal),
+    )
+    .await
+}
+
+async fn baslat_ayarli(
+    ayar: HostAyar,
+    fabrika: Arc<dyn Fabrika>,
+    geri_yukle: impl FnOnce() -> Result<()> + Send + 'static,
+    yeni_terminal: Arc<dyn Fn() -> Result<u64> + Send + Sync>,
+) -> Result<Host> {
     let geri_yukleme = tokio::task::spawn_blocking(geri_yukle)
         .await
         .map_err(anyhow::Error::from)
@@ -300,6 +315,7 @@ async fn baslat_geri_yuklemeyle(
         kod_acik.clone(),
         kod_kapandi.clone(),
         kod_nesil.clone(),
+        yeni_terminal,
     ));
     Ok(Host {
         olaylar,
@@ -683,6 +699,7 @@ async fn calis(
     kod_acik: Arc<AtomicBool>,
     kod_kapandi: Arc<tokio::sync::Notify>,
     kod_nesil: Arc<AtomicU64>,
+    yeni_terminal: Arc<dyn Fn() -> Result<u64> + Send + Sync>,
 ) {
     let relay_ulasildi =
         kurulum != Kurulum::YalnizYerel && ag::cevrimici(&ep, CEVRIMICI_BEKLE).await;
@@ -723,6 +740,7 @@ async fn calis(
                     &olay,
                     &mut komut,
                     &mut durdur,
+                    &yeni_terminal,
                 )
                 .await
                 {
@@ -833,6 +851,7 @@ async fn calis(
                 &olay,
                 &mut komut,
                 &mut durdur,
+                &yeni_terminal,
             )
             .await
             {
@@ -893,6 +912,43 @@ async fn reddet(w: &mut GonderAkisi, c: &Baglanti, sebep: &str) {
     let _ = tokio::time::timeout(Duration::from_secs(2), c.closed()).await;
     c.close(1u32.into(), b"red");
 }
+fn terminal_kare_hazirla(
+    terminal: &Arc<std::sync::Mutex<TerminalYayini>>,
+    terminal_hata_tx: &mpsc::Sender<u64>,
+    nesil: u64,
+    hedef: Option<(u64, u32)>,
+    pencere_kaynagi: &mut Option<Box<dyn crate::platform::Yakalayici>>,
+    yuzey_yakala: impl FnOnce(
+        u64,
+        u32,
+        &mut Option<Box<dyn crate::platform::Yakalayici>>,
+    ) -> Result<(crate::goruntu::Goruntu, crate::terminal::Alan, u64)>,
+) -> Option<(crate::goruntu::Goruntu, u64, u64)> {
+    let Some((id, pid)) = hedef else {
+        let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
+        if t.nesil == nesil && t.secili {
+            t.alan = None;
+        }
+        return None;
+    };
+    let sonuc = yuzey_yakala(id, pid, pencere_kaynagi);
+    let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
+    if t.nesil != nesil || !t.secili {
+        return None;
+    }
+    match sonuc {
+        Ok((g, a, ms)) => {
+            t.alan = Some(a);
+            Some((g, ms, nesil))
+        }
+        Err(_) => {
+            // Hata anında masaüstünü terminal karesi diye yayınlama.
+            t.alan = None;
+            let _ = terminal_hata_tx.try_send(nesil);
+            None
+        }
+    }
+}
 
 async fn oturum(
     yerel_kimlik: &str,
@@ -904,6 +960,7 @@ async fn oturum(
     olay: &mpsc::Sender<HostOlay>,
     komut: &mut mpsc::Receiver<HostKomut>,
     durdur: &mut oneshot::Receiver<()>,
+    yeni_terminal: &Arc<dyn Fn() -> Result<u64> + Send + Sync>,
 ) -> Oturum {
     let Ok(Ok((mut w, mut r))) = tokio::time::timeout(Duration::from_secs(10), c.accept_bi()).await
     else {
@@ -1119,6 +1176,8 @@ async fn oturum(
         let ilk_boyut = crate::goruntu::yayin_boyutu(ilk.clone());
         let _ = boyut_tx.send(Ok((ilk_boyut.genislik, ilk_boyut.yukseklik)));
         let mut kodlayici = Kodlayici::new(70);
+        let mut kaynak_nesli = 0;
+        let mut pencere_kaynagi = None;
         let mut son_nesil = 0;
         let mut g = Some((ilk, ilk_yakalama_ms));
         let mut ardisik_hata = 0u32;
@@ -1131,64 +1190,64 @@ async fn oturum(
             while let Ok(konumlar) = iptal_rx.try_recv() {
                 kodlayici.yeniden_gonder(konumlar);
             }
-            let (goruntu, yakalama_ms) = match g.take() {
-                Some(x) => x,
-                None => match yakalayici.yakala_zamanli() {
-                    Ok((x, yakalama_ms)) => {
-                        ardisik_hata = 0;
-                        yeniden_kurulan = 0;
-                        (x, yakalama_ms)
-                    }
-                    Err(_) => {
-                        ardisik_hata += 1;
-                        if ardisik_hata >= YAKALAMA_HATA_ESIGI {
-                            // Sürekli hata: yakalayıcıyı yeniden oluştur; olmazsa izleyiciye bildir.
-                            ardisik_hata = 0;
-                            yeniden_kurulan += 1;
-                            match fab2.yakalayici() {
-                                Ok(y) if yeniden_kurulan <= YAKALAYICI_YENIDEN_DENEME => {
-                                    yakalayici = y;
-                                }
-                                _ => {
-                                    let _ = yakalama_hata_tx.try_send(());
-                                    return;
-                                }
-                            }
-                        }
-                        std::thread::sleep(aralik);
-                        continue;
-                    }
-                },
+            let (secili, nesil, hedef) = {
+                let t = terminal2.lock().unwrap_or_else(|e| e.into_inner());
+                (t.secili, t.nesil, t.oturum.as_ref().map(|o| o.hedef()))
             };
-            let hazir = {
-                let mut t = terminal2.lock().unwrap_or_else(|e| e.into_inner());
-                t.ekran = (goruntu.genislik, goruntu.yukseklik);
-                let nesil = t.nesil;
-                if let Some(o) = &t.oturum {
-                    match o.alan().and_then(|a| {
-                        let a = crate::terminal::kesisim(a, goruntu.genislik, goruntu.yukseklik)?;
-                        crate::terminal::kirp(&goruntu, a).map(|g| (g, a))
-                    }) {
-                        Ok((g, a)) => {
-                            t.alan = Some(a);
-                            Some((g, nesil))
+            if kaynak_nesli != nesil {
+                pencere_kaynagi = None;
+                kaynak_nesli = nesil;
+            }
+            let hazir = if secili {
+                g = None;
+                terminal_kare_hazirla(
+                    &terminal2,
+                    &terminal_hata_tx,
+                    nesil,
+                    hedef,
+                    &mut pencere_kaynagi,
+                    crate::terminal::TerminalOturumu::yuzey_hedefi_zamanli,
+                )
+            } else {
+                let (goruntu, yakalama_ms) = match g.take() {
+                    Some(x) => x,
+                    None => match yakalayici.yakala_zamanli() {
+                        Ok((x, yakalama_ms)) => {
+                            ardisik_hata = 0;
+                            yeniden_kurulan = 0;
+                            (x, yakalama_ms)
                         }
                         Err(_) => {
-                            // Hata anında masaüstünü terminal karesi diye yayınlama.
-                            t.alan = None;
-                            let _ = terminal_hata_tx.try_send(nesil);
-                            None
+                            ardisik_hata += 1;
+                            if ardisik_hata >= YAKALAMA_HATA_ESIGI {
+                                // Sürekli hata: yakalayıcıyı yeniden oluştur; olmazsa izleyiciye bildir.
+                                ardisik_hata = 0;
+                                yeniden_kurulan += 1;
+                                match fab2.yakalayici() {
+                                    Ok(y) if yeniden_kurulan <= YAKALAYICI_YENIDEN_DENEME => {
+                                        yakalayici = y;
+                                    }
+                                    _ => {
+                                        let _ = yakalama_hata_tx.try_send(());
+                                        return;
+                                    }
+                                }
+                            }
+                            std::thread::sleep(aralik);
+                            continue;
                         }
-                    }
-                } else if t.secili {
-                    t.alan = None;
+                    },
+                };
+                let mut t = terminal2.lock().unwrap_or_else(|e| e.into_inner());
+                t.ekran = (goruntu.genislik, goruntu.yukseklik);
+                if t.secili || t.nesil != nesil {
                     None
                 } else {
                     t.alan = None;
-                    Some((goruntu, nesil))
+                    Some((goruntu, yakalama_ms, nesil))
                 }
             };
-            let Some((goruntu, nesil)) = hazir else {
+            let Some((goruntu, yakalama_ms, nesil)) = hazir else {
                 std::thread::sleep(aralik);
                 continue;
             };
@@ -1441,6 +1500,8 @@ async fn oturum(
     let mut kol_siralari = std::collections::HashMap::<u8, u32>::new();
     // Yakalama/odak hatası terminal girdisini masaüstüne düşürmemeli.
     // Kilit yalnız açık bir TerminalModu { ac: None } komutuyla kalkar.
+    let (arama_tx, mut arama_rx) = mpsc::channel::<(u64, u32, u32, Result<u64>)>(8);
+    let mut arama_nesli: Option<u64> = None;
     let mut terminal_secili = false;
     let mut terminal_uyari_zamani: Option<std::time::Instant> = None;
     let mut bekleyen_birakmalar = Vec::new();
@@ -1491,6 +1552,19 @@ async fn oturum(
                 }
                 _ => {}
             },
+            Some((nesil, en, boy, hedef)) = arama_rx.recv() => {
+                if arama_nesli == Some(nesil) {
+                    arama_nesli = None;
+                }
+                let sonuc = {
+                    let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
+                    if !t.secili || t.nesil != nesil { continue; }
+                    hedef.and_then(|id| crate::terminal::TerminalOturumu::ac(id, en, boy))
+                        .map(|oturum| t.oturum = Some(oturum))
+                };
+                let mesaj = Kontrol::TerminalDurum { acik: sonuc.is_ok(), hata: sonuc.err().map(|e| e.to_string()) };
+                if protokol::yaz(&mut w, &mesaj).await.is_err() { break kopus("Bağlantı koptu."); }
+            },
             m = gelen_rx.recv() => match m {
                 Some(Kontrol::TerminalListesi) => {
                     let sonuc = terminal_erisimi(izinler.kontrol, fabrika.terminal_destegi())
@@ -1502,7 +1576,6 @@ async fn oturum(
                     if protokol::yaz(&mut w, &mesaj).await.is_err() { break kopus("Bağlantı koptu."); }
                 }
                 Some(Kontrol::TerminalModu { ac, en, boy }) => {
-                    terminal_secili = ac.is_some();
                     terminal_uyari_zamani = None;
                     let secimi_degistir = |secili| {
                         let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
@@ -1517,23 +1590,52 @@ async fn oturum(
                         match terminal_erisimi(izinler.kontrol, fabrika.terminal_destegi()) {
                             Err(e) => Err(e),
                             Ok(()) => {
-                                let nesil = secimi_degistir(true);
-                                let hedef = if id == crate::terminal::YENI_TERMINAL {
-                                    tokio::task::spawn_blocking(crate::terminal::yeni_terminal)
-                                        .await.map_err(anyhow::Error::from).and_then(|r| r)
+                                if !terminal_secili {
+                                    if let Some(s) = sanal_kol.as_mut() {
+                                        for (&slot, &sira) in &kol_siralari {
+                                            let durum = protokol::KolDurumu {
+                                                slot,
+                                                ..crate::kol::notr_durum(sira)
+                                            };
+                                            if s.guncelle(&durum).is_err() {
+                                                s.kaldir(slot);
+                                            }
+                                        }
+                                    }
+                                }
+                                terminal_secili = true;
+                                if id == crate::terminal::YENI_TERMINAL {
+                                    if arama_nesli.is_none() {
+                                        let nesil = secimi_degistir(true);
+                                        arama_nesli = Some(nesil);
+                                        let tx = arama_tx.clone();
+                                        let ara = yeni_terminal.clone();
+                                        tokio::spawn(async move {
+                                            let hedef = tokio::task::spawn_blocking(move || ara())
+                                                .await
+                                                .map_err(anyhow::Error::from)
+                                                .and_then(|r| r);
+                                            let _ = tx.send((nesil, en, boy, hedef)).await;
+                                        });
+                                        continue;
+                                    }
+                                    Err(anyhow::anyhow!("Terminal açılıyor, yeniden dene."))
                                 } else {
-                                    Ok(id)
-                                };
-                                let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
-                                if t.nesil == nesil && t.secili {
-                                    hedef.and_then(|id| crate::terminal::TerminalOturumu::ac(id, en, boy))
-                                        .map(|oturum| t.oturum = Some(oturum))
-                                } else {
-                                    Ok(())
+                                    arama_nesli = None;
+                                    let nesil = secimi_degistir(true);
+                                    let mut t = terminal.lock().unwrap_or_else(|e| e.into_inner());
+                                    if t.nesil == nesil && t.secili {
+                                        crate::terminal::TerminalOturumu::ac(id, en, boy)
+                                            .map(|oturum| t.oturum = Some(oturum))
+                                    } else {
+                                        Ok(())
+                                    }
                                 }
                             }
                         }
                     } else {
+                        arama_nesli = None;
+                        terminal_secili = false;
                         secimi_degistir(false);
                         Ok(())
                     };
@@ -1851,5 +1953,402 @@ mod gorsel_alt_v_testleri {
                 ..
             })
         ));
+    }
+}
+#[cfg(test)]
+mod tur7_testleri {
+    use super::*;
+    use crate::izleyici::{self, IzleyiciOlay};
+    use crate::platform::sahte::SahteFabrika;
+    use crate::protokol::{FareTusu, Girdi, KolDurumu};
+
+    struct TerminalDestekliFabrika(SahteFabrika);
+
+    impl Fabrika for TerminalDestekliFabrika {
+        fn terminal_destegi(&self) -> bool {
+            true
+        }
+        fn yakalayici(&self) -> Result<Box<dyn crate::platform::Yakalayici>> {
+            self.0.yakalayici()
+        }
+        fn enjektor(&self) -> Result<Box<dyn crate::platform::Enjektor>> {
+            self.0.enjektor()
+        }
+        fn pano(&self) -> Result<Box<dyn crate::pano::Pano>> {
+            self.0.pano()
+        }
+        fn kol_surucusu(&self) -> Result<Box<dyn crate::sanal_kol::KolSurucusu>> {
+            self.0.kol_surucusu()
+        }
+    }
+
+    fn test_ayar(parola: &str) -> HostAyar {
+        HostAyar {
+            ad: "Tur7 Host".into(),
+            upnp: false,
+            parola: parola.into(),
+            yalniz_yerel: true,
+            dosya_klasoru: None,
+            veri_klasoru: None,
+            kod_acik: true,
+        }
+    }
+
+    async fn hazir_kod(h: &mut Host) -> (String, String) {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Some(HostOlay::Hazir { kod, parola, .. }) = h.olaylar.recv().await {
+                    return (kod, parola);
+                }
+            }
+        })
+        .await
+        .expect("Host Hazir olayı gelmedi")
+    }
+
+    async fn oturum_kur(
+        fab: Arc<dyn Fabrika>,
+        yeni_terminal: Arc<dyn Fn() -> Result<u64> + Send + Sync>,
+    ) -> (Host, izleyici::Izleyici) {
+        let mut h = baslat_ayarli(test_ayar("777999"), fab, || Ok(()), yeni_terminal)
+            .await
+            .unwrap();
+        let (kod, parola) = hazir_kod(&mut h).await;
+        let mut i = izleyici::baglan(&kod, &parola, "Oyuncu").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if matches!(h.olaylar.recv().await, Some(HostOlay::Istek { .. })) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("Istek gelmedi");
+        h.komut(HostKomut::Kabul(Izinler {
+            kontrol: true,
+            pano: false,
+            dosya: false,
+            oyun_kolu: true,
+        }))
+        .await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if matches!(i.olaylar.recv().await, Some(IzleyiciOlay::Kabul { .. })) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("Kabul gelmedi");
+        (h, i)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn terminale_geciste_sanal_kol_yerel_notrlenir_ve_yeni_basma_engellenir() {
+        let sahte = SahteFabrika::new(64, 64);
+        let durumlar = sahte.kol_durumlari.clone();
+        let fab = Arc::new(TerminalDestekliFabrika(sahte));
+        let (_h, mut i) = oturum_kur(fab, Arc::new(|| anyhow::bail!("yok"))).await;
+
+        // Düğme basılıyken nötr datagram düşmüş gibi doğrudan TerminalModu gönder.
+        i.gonder(Girdi::Kol(KolDurumu {
+            slot: 0,
+            sira: 1,
+            dugmeler: 0x1000,
+            sol_x: 15000,
+            sol_y: -15000,
+            sag_x: 0,
+            sag_y: 0,
+            sol_tetik: 200,
+            sag_tetik: 0,
+        }))
+        .await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while durumlar.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        i.terminal_komut(Kontrol::TerminalModu {
+            ac: Some(0),
+            en: 360,
+            boy: 800,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if matches!(i.olaylar.recv().await, Some(IzleyiciOlay::TerminalDurum { .. })) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        let son = durumlar.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(
+            (son.dugmeler, son.sol_x, son.sol_y, son.sol_tetik),
+            (0, 0, 0, 0),
+            "Terminale geçerken etkin sanal kol yuvası yerel olarak nötrlenmeli"
+        );
+
+        // Terminal açıkken gelen yeni basma olayları uygulanmamalı.
+        let adet = durumlar.lock().unwrap().len();
+        i.gonder(Girdi::Kol(KolDurumu {
+            slot: 0,
+            sira: 2,
+            dugmeler: 0x2000,
+            sol_x: 0,
+            sol_y: 0,
+            sag_x: 0,
+            sag_y: 0,
+            sol_tetik: 0,
+            sag_tetik: 0,
+        }))
+        .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(durumlar.lock().unwrap().len(), adet);
+
+        // Masaüstüne dönüp nötr gönderince çalışmaya devam eder.
+        i.terminal_komut(Kontrol::TerminalModu {
+            ac: None,
+            en: 360,
+            boy: 800,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if matches!(i.olaylar.recv().await, Some(IzleyiciOlay::TerminalDurum { .. })) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        i.gonder(Girdi::Kol(KolDurumu {
+            slot: 0,
+            sira: 3,
+            dugmeler: 0x4000,
+            sol_x: 0,
+            sol_y: 0,
+            sag_x: 0,
+            sag_y: 0,
+            sol_tetik: 0,
+            sag_tetik: 0,
+        }))
+        .await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while durumlar.lock().unwrap().last().map(|d| d.dugmeler) != Some(0x4000) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn terminal_erisimi_yokken_terminal_secili_takili_kalmaz() {
+        let fab = Arc::new(SahteFabrika::new(64, 64));
+        let girdiler = fab.girdiler.clone();
+        let (_h, mut i) = oturum_kur(fab, Arc::new(|| anyhow::bail!("yok"))).await;
+
+        i.terminal_komut(Kontrol::TerminalModu {
+            ac: Some(42),
+            en: 360,
+            boy: 800,
+        })
+        .await
+        .unwrap();
+        let yanit = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(IzleyiciOlay::TerminalDurum { acik, hata }) = i.olaylar.recv().await {
+                    return (acik, hata);
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!yanit.0 && yanit.1.is_some());
+
+        i.gonder(Girdi::FareTus {
+            tus: FareTusu::Sol,
+            basili: true,
+        })
+        .await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while girdiler.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn yeni_terminal_aranirken_kes_beklemeden_oturumu_bitirir() {
+        let fab = Arc::new(TerminalDestekliFabrika(SahteFabrika::new(64, 64)));
+        let (basladi_tx, mut basladi_rx) = mpsc::channel::<()>(1);
+        let basladi_tx = std::sync::Mutex::new(Some(basladi_tx));
+        let (h, mut i) = oturum_kur(
+            fab,
+            Arc::new(move || {
+                if let Some(tx) = basladi_tx.lock().unwrap().take() {
+                    let _ = tx.try_send(());
+                }
+                std::thread::sleep(Duration::from_secs(5));
+                anyhow::bail!("zaman asimi")
+            }),
+        )
+        .await;
+
+        i.terminal_komut(Kontrol::TerminalModu {
+            ac: Some(crate::terminal::YENI_TERMINAL),
+            en: 360,
+            boy: 800,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), basladi_rx.recv())
+            .await
+            .expect("Arama başlamadı")
+            .unwrap();
+
+        let t0 = std::time::Instant::now();
+        h.komut(HostKomut::Kes).await;
+        let kopus = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(IzleyiciOlay::Koptu { sebep }) = i.olaylar.recv().await {
+                    return sebep;
+                }
+            }
+        })
+        .await
+        .expect("Kes komutu 5 sn terminal aramasını beklememeli");
+        assert!(t0.elapsed() < Duration::from_secs(2), "Geç kesildi: {:?}", t0.elapsed());
+        assert!(!kopus.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn yeni_terminal_iptal_edilirse_gec_gelen_sonuc_uygulanmaz() {
+        let fab = Arc::new(TerminalDestekliFabrika(SahteFabrika::new(64, 64)));
+        let (basladi_tx, mut basladi_rx) = mpsc::channel::<()>(1);
+        let basladi_tx = std::sync::Mutex::new(Some(basladi_tx));
+        let (bitti_tx, bitti_rx) = std::sync::mpsc::channel::<()>();
+        let bitti_rx = std::sync::Mutex::new(Some(bitti_rx));
+        let (_h, mut i) = oturum_kur(
+            fab,
+            Arc::new(move || {
+                if let Some(tx) = basladi_tx.lock().unwrap().take() {
+                    let _ = tx.try_send(());
+                }
+                if let Some(rx) = bitti_rx.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                Ok(0)
+            }),
+        )
+        .await;
+
+        i.terminal_komut(Kontrol::TerminalModu {
+            ac: Some(crate::terminal::YENI_TERMINAL),
+            en: 360,
+            boy: 800,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), basladi_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Arama bitmeden masaüstüne dönülür ve eski arama ardından sonuç üretir.
+        i.terminal_komut(Kontrol::TerminalModu {
+            ac: None,
+            en: 360,
+            boy: 800,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(
+                    i.olaylar.recv().await,
+                    Some(IzleyiciOlay::TerminalDurum { acik: false, hata: None })
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        let _ = bitti_tx.send(());
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        // Masaüstü kareleri akmaya devam etmeli ve geç gelen TerminalDurum açmamalı.
+        let mut kare_goruldu = false;
+        let bitis = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < bitis {
+            match tokio::time::timeout(Duration::from_millis(200), i.olaylar.recv()).await {
+                Ok(Some(IzleyiciOlay::TerminalDurum { .. })) => {
+                    panic!("İptal edilen neslin geç sonucu TerminalDurum göndermemeli");
+                }
+                Ok(Some(IzleyiciOlay::Kare { .. })) => {
+                    kare_goruldu = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(kare_goruldu, "Masaüstü akışı sürmeli");
+    }
+
+    #[test]
+    fn terminal_modunda_ortulen_masaustu_yerine_yuzey_alinir_ve_hatada_duraklar() {
+        let terminal = Arc::new(std::sync::Mutex::new(TerminalYayini {
+            secili: true,
+            nesil: 3,
+            ..Default::default()
+        }));
+        let (hata_tx, mut hata_rx) = mpsc::channel(1);
+        let mut kaynak = None;
+        let yesil = crate::goruntu::Goruntu {
+            genislik: 2,
+            yukseklik: 2,
+            rgba: vec![0, 255, 0, 255].repeat(4),
+        };
+        let alan = crate::terminal::Alan { x: 10, y: 20, en: 2, boy: 2 };
+
+        let kare = terminal_kare_hazirla(
+            &terminal,
+            &hata_tx,
+            3,
+            Some((123, 456)),
+            &mut kaynak,
+            |id, pid, _| {
+                assert_eq!((id, pid), (123, 456));
+                Ok((yesil.clone(), alan, 999))
+            },
+        )
+        .expect("Terminal yüzeyi dönmeli");
+        assert_eq!((kare.0.rgba, kare.1, kare.2), (yesil.rgba, 999, 3));
+        assert_eq!(terminal.lock().unwrap().alan, Some(alan));
+        assert!(hata_rx.try_recv().is_err());
+
+        // Yüzey yakalama başarısız olunca masaüstü dönmez, yayın duraklar ve hata bildirilir.
+        let durakladi = terminal_kare_hazirla(
+            &terminal,
+            &hata_tx,
+            3,
+            Some((123, 456)),
+            &mut kaynak,
+            |_, _, _| anyhow::bail!("yüzey yok"),
+        );
+        assert!(durakladi.is_none());
+        assert_eq!(terminal.lock().unwrap().alan, None);
+        assert_eq!(hata_rx.try_recv().ok(), Some(3));
     }
 }

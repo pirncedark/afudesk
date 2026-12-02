@@ -77,6 +77,7 @@ pub mod masaustu {
         kontrol: Option<windows_capture::capture::CaptureControl<WgcIsleyici, WgcHata>>,
         /// Son tüketilen kare: ekran değişmediğinde WGC yeni kare vermez, bu yeniden kullanılır.
         son: Option<Goruntu>,
+        pencere: bool,
         /// WGC oturumu kapanınca (kilit ekranı, ekran değişimi) yakalama xcap'e düşer.
         yedek: Option<XcapYakalayici>,
     }
@@ -159,9 +160,17 @@ pub mod masaustu {
     #[cfg(windows)]
     impl WgcYakalayici {
         pub fn new() -> Result<Self> {
+            Self::baslat(windows_capture::monitor::Monitor::primary()?, false)
+        }
+
+        pub fn pencere(id: u64) -> Result<Self> {
+            Self::baslat(windows_capture::window::Window::from_raw_hwnd(id as usize as _), true)
+        }
+
+        fn baslat<T>(hedef: T, pencere: bool) -> Result<Self>
+        where T: TryInto<windows_capture::settings::GraphicsCaptureItemType> + Send + 'static {
             use windows_capture::{
                 capture::GraphicsCaptureApiHandler,
-                monitor::Monitor,
                 settings::{
                     ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
                     MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
@@ -173,7 +182,7 @@ pub mod masaustu {
                 kapandi: std::sync::atomic::AtomicBool::new(false),
             });
             let ayarlar = Settings::new(
-                Monitor::primary()?,
+                hedef,
                 CursorCaptureSettings::Default,
                 DrawBorderSettings::Default,
                 SecondaryWindowSettings::Default,
@@ -185,6 +194,7 @@ pub mod masaustu {
             let kontrol = WgcIsleyici::start_free_threaded(ayarlar)?;
             Ok(Self {
                 ortak,
+                pencere,
                 kontrol: Some(kontrol),
                 son: None,
                 yedek: None,
@@ -222,6 +232,7 @@ pub mod masaustu {
                 )
             };
             let bitti = kapandi || self.kontrol.as_ref().is_none_or(|k| k.is_finished());
+            if bitti && self.pencere { anyhow::bail!("Terminal görüntülenemedi, yeniden seç."); }
             if bitti {
                 log::warn!("WGC yakalama kapandı; xcap yakalamaya geçiliyor.");
                 self.son = None;
@@ -735,26 +746,18 @@ pub mod masaustu {
             use windows_capture::capture::GraphicsCaptureApiHandler;
 
             let mut wgc = WgcYakalayici::new().expect("WGC başlatılamadı");
-            let son_sure = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            loop {
-                match wgc.yakala_zamanli() {
-                    Ok((g, _)) => {
-                        assert!(g.genislik > 0 && g.yukseklik > 0);
-                        break;
-                    }
-                    Err(_) if std::time::Instant::now() < son_sure => {}
-                    Err(e) => panic!("WGC ilk kareyi 15 saniyede vermedi: {e}"),
-                }
+            // Üreticiyi kilitleyip tek kare ver: ikinci bir callback testi geçersiz kılamaz.
+            let callback = wgc.kontrol.as_ref().unwrap().callback();
+            {
+                let _uretici = callback.lock();
+                *wgc.ortak.kare.lock().unwrap_or_else(|e| e.into_inner()) = Some((Goruntu {
+                    genislik: 1, yukseklik: 1, rgba: vec![7; 4],
+                }, 123));
+                let (kare, zaman) = wgc.yakala_zamanli().unwrap();
+                assert_eq!((kare.rgba, zaman), (vec![7; 4], 123));
+                assert!(wgc.ortak.kare.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+                assert!(wgc.son.is_some());
             }
-            assert!(
-                wgc.ortak
-                    .kare
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_none(),
-                "yakala_zamanli() son kareyi take ile tüketmeli"
-            );
-            assert!(wgc.son.is_some());
 
             wgc.kontrol
                 .as_ref()
@@ -769,6 +772,23 @@ pub mod masaustu {
             assert!(wgc.yedek.is_some());
             assert!(wgc.kontrol.is_none());
             assert!(wgc.son.is_none());
+        }
+        #[cfg(windows)]
+        #[test]
+        fn wgc_pencere_kapanista_xcape_dusmez() {
+            use windows_capture::capture::GraphicsCaptureApiHandler;
+
+            let mut wgc = WgcYakalayici::new().expect("WGC başlatılamadı");
+            wgc.pencere = true;
+            wgc.kontrol
+                .as_ref()
+                .expect("WGC kontrolü açık olmalı")
+                .callback()
+                .lock()
+                .on_closed()
+                .expect("on_closed hatası");
+            assert!(wgc.yakala_zamanli().is_err());
+            assert!(wgc.yedek.is_none(), "Pencere yakalama kapanınca masaüstüne düşmemeli");
         }
 
         #[test]

@@ -251,6 +251,57 @@ impl TerminalOturumu {
         }
     }
 
+    pub fn hedef(&self) -> (u64, u32) {
+        #[cfg(windows)]
+        {
+            (self.id, self.pid)
+        }
+        #[cfg(not(windows))]
+        {
+            (0, 0)
+        }
+    }
+
+    /// Yakalama iş parçacığı yüzeyi yalnız aynı seçim nesli boyunca kullanır.
+    pub fn yuzey(&self, kaynak: &mut Option<Box<dyn crate::platform::Yakalayici>>) -> Result<(Goruntu, Alan)> {
+        let (id, pid) = self.hedef();
+        Self::yuzey_hedefi_zamanli(id, pid, kaynak).map(|(g, a, _)| (g, a))
+    }
+
+    /// Kilit tutmadan kullanılabilen zaman damgalı pencere yüzeyi yakalaması.
+    pub(crate) fn yuzey_hedefi_zamanli(
+        id: u64,
+        pid: u32,
+        kaynak: &mut Option<Box<dyn crate::platform::Yakalayici>>,
+    ) -> Result<(Goruntu, Alan, u64)> {
+        #[cfg(windows)]
+        {
+            let pencere = windows_capture::window::Window::from_raw_hwnd(id as usize as _);
+            ensure!(pencere.process_id()? == pid, "Terminal kapanmış, yeniden seç.");
+            let _ = win::alan(id)?;
+            if kaynak.is_none() {
+                *kaynak = Some(Box::new(crate::platform::masaustu::WgcYakalayici::pencere(id)?));
+            }
+            let (mut kare, mut yakalama_ms) = kaynak.as_mut().unwrap().yakala_zamanli()?;
+            let mut alan = win::alan(id)?;
+            let mut cerceve = win::cerceve(id)?;
+            if cerceve.en != kare.genislik || cerceve.boy != kare.yukseklik {
+                std::thread::sleep(std::time::Duration::from_millis(35));
+                (kare, yakalama_ms) = kaynak.as_mut().unwrap().yakala_zamanli()?;
+                alan = win::alan(id)?;
+                cerceve = win::cerceve(id)?;
+            }
+            ensure!(pencere.process_id()? == pid, "Terminal kapanmış, yeniden seç.");
+            let kirpilmis = yuzey_kirp(&kare, cerceve, alan)?;
+            Ok((kirpilmis, alan, yakalama_ms))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (id, pid, kaynak);
+            anyhow::bail!("Terminal için Windows bilgisayar seç.")
+        }
+    }
+
     pub fn alan(&self) -> Result<Alan> {
         #[cfg(windows)]
         {
@@ -261,6 +312,22 @@ impl TerminalOturumu {
             anyhow::bail!("Terminal modu bu cihazda desteklenmiyor. Windows bilgisayar seç.")
         }
     }
+}
+pub(crate) fn yuzey_kirp(kare: &Goruntu, cerceve: Alan, alan: Alan) -> Result<Goruntu> {
+    ensure!(
+        cerceve.en == kare.genislik && cerceve.boy == kare.yukseklik,
+        "Terminal boyutu değişti, yeniden seç."
+    );
+    let yerel = Alan {
+        x: alan.x - cerceve.x,
+        y: alan.y - cerceve.y,
+        ..alan
+    };
+    ensure!(
+        kesisim(yerel, kare.genislik, kare.yukseklik)? == yerel,
+        "Terminal görünmüyor, yeniden seç."
+    );
+    kirp(kare, yerel)
 }
 
 #[cfg(windows)]
@@ -583,6 +650,20 @@ mod win {
         Ok(())
     }
 
+    pub(super) fn cerceve(id: u64) -> Result<Alan> {
+        #[link(name = "dwmapi")]
+        unsafe extern "system" {
+            fn DwmGetWindowAttribute(hwnd: HWND, attribute: u32, value: *mut RECT, size: u32) -> i32;
+        }
+        let _dpi = Dpi::new();
+        let (ekran, _) = monitor()?;
+        let mut r: RECT = unsafe { std::mem::zeroed() };
+        // DWMWA_EXTENDED_FRAME_BOUNDS: WGC'nin yakaladığı görünür çerçeve.
+        ensure!(unsafe { DwmGetWindowAttribute(id as usize as HWND, 9, &mut r,
+            std::mem::size_of::<RECT>() as u32) } >= 0, "Terminal görüntülenemedi, yeniden seç.");
+        Ok(Alan { x: r.left - ekran.x, y: r.top - ekran.y, ..rect(r) })
+    }
+
     pub(super) fn alan(id: u64) -> Result<Alan> {
         let _dpi = Dpi::new();
         let hwnd = id as usize as HWND;
@@ -806,5 +887,36 @@ mod tests {
             }
             assert_eq!(*pencere.lock().unwrap(), onceki);
         }
+    }
+    #[test]
+    fn yuzey_kirp_pencere_yuzeyini_istemci_alanina_kirpar_ve_uyusmazlikta_reddeder() {
+        let mut rgba = vec![0u8; 6 * 5 * 4];
+        for y in 0..5usize {
+            for x in 0..6usize {
+                let i = (y * 6 + x) * 4;
+                rgba[i..i + 4].copy_from_slice(&[x as u8, y as u8, 200, 255]);
+            }
+        }
+        let pencere_yuzeyi = Goruntu { genislik: 6, yukseklik: 5, rgba };
+        let cerceve = Alan { x: 100, y: 200, en: 6, boy: 5 };
+        let alan = Alan { x: 102, y: 201, en: 3, boy: 2 };
+        let kirpilmis = yuzey_kirp(&pencere_yuzeyi, cerceve, alan).unwrap();
+        assert_eq!((kirpilmis.genislik, kirpilmis.yukseklik), (3, 2));
+        assert_eq!(&kirpilmis.rgba[0..4], &[2, 1, 200, 255]);
+        assert_eq!(&kirpilmis.rgba[12..16], &[2, 2, 200, 255]);
+
+        // Çerçeve boyutu yakalanan yüzeyle uyuşmazsa masaüstü ya da bozuk kare dönmez.
+        assert!(yuzey_kirp(&pencere_yuzeyi, Alan { en: 5, ..cerceve }, alan).is_err());
+        // İstemci alanı pencere çerçevesi dışına taşarsa reddedilir.
+        assert!(yuzey_kirp(&pencere_yuzeyi, cerceve, Alan { x: 99, ..alan }).is_err());
+        assert!(yuzey_kirp(&pencere_yuzeyi, cerceve, Alan { en: 10, ..alan }).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gecersiz_pencere_yuzeyi_hata_doner() {
+        let mut kaynak = None;
+        assert!(TerminalOturumu::yuzey_hedefi_zamanli(0, 1, &mut kaynak).is_err());
+        assert!(kaynak.is_none());
     }
 }
