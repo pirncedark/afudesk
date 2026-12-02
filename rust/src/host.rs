@@ -1085,7 +1085,11 @@ async fn oturum_aralikli(
             }
             (ad, None, Tur::Kod)
         }
-        (Ok(Ok(Some(Kontrol::MerhabaGoogle { kanit, ad }))), _) => {
+        (Ok(Ok(Some(Kontrol::MerhabaGoogle { kanit, ad }))), giris_durumu) => {
+            if matches!(giris_durumu, Giris::Devam(d) if c.remote_id() != d.kimlik) {
+                reddet(&mut w, c, MESGUL).await;
+                return Oturum::Reddedildi;
+            }
             let Some(g) = crate::google_baglanti::bul(yerel_kimlik) else {
                 reddet(&mut w, c, "Google hesabı kapalı, kodla bağlantıyı kullan.").await;
                 return Oturum::Reddedildi;
@@ -1114,8 +1118,15 @@ async fn oturum_aralikli(
                         Tur::Google,
                     )
                 }
-                Ok(Ok(sonuc)) if sonuc.karar == crate::google::Karar::OnaySor => {
+                Ok(Ok(sonuc))
+                    if sonuc.karar == crate::google::Karar::OnaySor
+                        && matches!(giris_durumu, Giris::Yeni { .. }) =>
+                {
                     (ad, None, Tur::Google)
+                }
+                Ok(Ok(sonuc)) if sonuc.karar == crate::google::Karar::OnaySor => {
+                    reddet(&mut w, c, MESGUL).await;
+                    return Oturum::Reddedildi;
                 }
                 _ => {
                     reddet(
@@ -1626,6 +1637,7 @@ async fn oturum_aralikli(
     let mut google_denetimde = false;
     let (google_tx, mut google_rx) =
         mpsc::channel::<(u64, Option<(&'static [u8], &'static str)>)>(1);
+    let mut kanit_onay_destegi = false;
     let mut aktif_kanit: Option<crate::google_baglanti::Kanit> = None;
     let mut bekleyen_kanit: Option<crate::google_baglanti::Kanit> = None;
     let (kanit_tx, mut kanit_rx) =
@@ -1707,6 +1719,7 @@ async fn oturum_aralikli(
                     false
                 };
                 if kabul_edildi
+                    && kanit_onay_destegi
                     && protokol::yaz(
                         &mut w,
                         &Kontrol::SaatCevap {
@@ -1899,6 +1912,22 @@ async fn oturum_aralikli(
                     }
                 }
                 Some(Kontrol::SaatSor { izleyici_ms }) => {
+                    if izleyici_ms == protokol::KANIT_SOR {
+                        kanit_onay_destegi = true;
+                        if protokol::yaz(
+                            &mut w,
+                            &Kontrol::SaatCevap {
+                                izleyici_ms: protokol::KANIT_SOR,
+                                host_ms: protokol::KANIT_SOR,
+                            },
+                        )
+                        .await
+                        .is_err()
+                        {
+                            break kopus("Bağlantı koptu.");
+                        }
+                        continue;
+                    }
                     // Ses yanıtı da eski istemcilerin okuyabildiği SaatCevap biçimindedir.
                     if let Some(yanit) = ses_yetenegi_yaniti(izleyici_ms).await {
                         if protokol::yaz(&mut w, &yanit).await.is_err() { break kopus("Bağlantı koptu."); }
@@ -3321,6 +3350,14 @@ mod google_kanit_yenileme_testleri {
                 break;
             }
         }
+        protokol::yaz(
+            &mut w,
+            &Kontrol::SaatSor {
+                izleyici_ms: protokol::KANIT_SOR,
+            },
+        )
+        .await
+        .unwrap();
 
         // İlk yeni kanıt (kısa ömürlü) doğrulanırken ikinci yeni kanıt (uzun ömürlü) gelsin.
         gecikme_ms.store(120, Ordering::Relaxed);
@@ -3564,8 +3601,8 @@ mod google_kanit_yenileme_testleri {
         .await
         .expect("İlk yenileme denemesi geçici hataya düşmeliydi");
 
-        // Sonraki google_denetim (~3s) KANIT_SOR gönderince izleyici T2'yi yeniden göndermeli.
-        tokio::time::sleep(Duration::from_millis(1600)).await;
+        // İlk deneme sonrası 5 sn geri çekilme dolana kadar T2 tekrarlanmaz; ardından yeniden gönderilip kabul edilir.
+        tokio::time::sleep(Duration::from_millis(6600)).await;
 
         saat.store(SIMDI + 120, Ordering::Relaxed);
         tokio::time::sleep(Duration::from_millis(3200)).await;
@@ -3579,5 +3616,844 @@ mod google_kanit_yenileme_testleri {
         i.kapat();
         let _ = tokio::time::timeout(Duration::from_secs(5), host_gorev).await.unwrap();
         ep.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn eski_izleyici_kanit_yoklamasi_gondermediginde_kanit_sor_saat_cevabi_gonderilmez() {
+        let (jwks, web) = test_jwks();
+        let saat = Arc::new(AtomicI64::new(SIMDI));
+        let viewer_aktif = Arc::new(AtomicBool::new(true));
+
+        let host_gizli = iroh::SecretKey::from_bytes(&[105u8; 32]);
+        let host_id = ag::kimlik_metni(host_gizli.public());
+        let host_izleyici_id = ag::kimlik_metni(iroh::SecretKey::from_bytes(&[106u8; 32]).public());
+        let viewer_gizli = iroh::SecretKey::from_bytes(&[107u8; 32]);
+        let viewer_izleyici_id = ag::kimlik_metni(viewer_gizli.public());
+        let viewer_host_id = ag::kimlik_metni(iroh::SecretKey::from_bytes(&[108u8; 32]).public());
+
+        let ep_host =
+            ag::uc_nokta_kimlikli(Kurulum::YalnizYerel, true, Some(host_gizli), Some(vec![]))
+                .await
+                .unwrap();
+        let (adresler, _) = adresleri_topla(&ep_host, Kurulum::YalnizYerel, &[]);
+        let host_kayit = CihazKaydi {
+            v: 1,
+            sub: "test-account".into(),
+            host: host_id.clone(),
+            izleyici: host_izleyici_id.clone(),
+            ad: "Ev PC".into(),
+            platform: "windows".into(),
+            adresler: adresler.clone(),
+            relaylar: vec![],
+            son_gorulme: SIMDI,
+            erisim: true,
+        };
+        let viewer_kayit = CihazKaydi {
+            v: 1,
+            sub: "test-account".into(),
+            host: viewer_host_id.clone(),
+            izleyici: viewer_izleyici_id.clone(),
+            ad: "Eski Telefon".into(),
+            platform: "android".into(),
+            adresler: vec![],
+            relaylar: vec![],
+            son_gorulme: SIMDI,
+            erisim: true,
+        };
+        let drive_url = sahte_drive_sunucusu(
+            "test-account".into(),
+            host_kayit.clone(),
+            viewer_kayit,
+            viewer_aktif,
+            saat.clone(),
+        )
+        .await;
+        let _temizle = Temizle(vec![host_id.clone()]);
+        let host_token = test_imzali_kanit(|c| {
+            c["nonce"] = test_nonce(&host_id, &host_izleyici_id).into();
+            c["exp"] = (SIMDI + 3600).into();
+        });
+        let host_erisim = Erisim::test_icin(
+            host_token,
+            DriveDizin::test_icin(
+                "tok-h".into(),
+                "test-account".into(),
+                format!("{drive_url}/files"),
+                format!("{drive_url}/upload"),
+            ),
+            host_kayit,
+            vec![web.into()],
+            jwks.into(),
+            saat.clone(),
+        )
+        .unwrap();
+        google_baglanti::etkinlestir(host_erisim);
+
+        let (olay_tx, _olay_rx) = mpsc::channel(16);
+        let (_komut_tx, mut komut_rx) = mpsc::channel(4);
+        let (_durdur_tx, mut durdur_rx) = oneshot::channel();
+        let fab: Arc<dyn Fabrika> = Arc::new(SahteFabrika::new(80, 60));
+        let klasor = tempfile::tempdir().unwrap();
+        let kod_acik = AtomicBool::new(false);
+        let yeni_terminal: Arc<dyn Fn() -> Result<u64> + Send + Sync> =
+            Arc::new(|| anyhow::bail!("yok"));
+        let host_id_gorev = host_id.clone();
+        let ep_host_gorev = ep_host.clone();
+        let host_gorev = tokio::spawn(async move {
+            let baglanti = ep_host_gorev.accept().await.unwrap().await.unwrap();
+            oturum_aralikli(
+                &host_id_gorev,
+                &baglanti,
+                Giris::Yeni {
+                    bilet: "unused",
+                    kayit: None,
+                },
+                &fab,
+                klasor.path(),
+                &kod_acik,
+                &olay_tx,
+                &mut komut_rx,
+                &mut durdur_rx,
+                &yeni_terminal,
+                Duration::from_millis(80),
+            )
+            .await
+        });
+
+        let ep_viewer = ag::uc_nokta_kimlikli(
+            Kurulum::YalnizYerel,
+            false,
+            Some(viewer_gizli),
+            Some(vec![]),
+        )
+        .await
+        .unwrap();
+        let hedef = ag::hedef_adres(&host_id, &adresler, &[]).unwrap();
+        let conn = ag::baglan(&ep_viewer, hedef, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let (mut w, mut r) = conn.open_bi().await.unwrap();
+
+        let ilk_kanit = test_imzali_kanit(|c| {
+            c["nonce"] = test_nonce(&viewer_host_id, &viewer_izleyici_id).into();
+            c["exp"] = (SIMDI + 60).into();
+        });
+        protokol::yaz(
+            &mut w,
+            &Kontrol::MerhabaGoogle {
+                kanit: google_baglanti::Kanit(ilk_kanit),
+                ad: "Eski Telefon".into(),
+            },
+        )
+        .await
+        .unwrap();
+        loop {
+            if matches!(
+                protokol::oku::<_, Kontrol>(&mut r).await.unwrap().unwrap(),
+                Kontrol::Kabul { .. }
+            ) {
+                break;
+            }
+        }
+
+        // Eski izleyici yalnızca SES_SOR ve normal saat ölçümü yollar; SaatSor(KANIT_SOR) yoklaması göndermez.
+        protokol::yaz(
+            &mut w,
+            &Kontrol::SaatSor {
+                izleyici_ms: protokol::SES_SOR,
+            },
+        )
+        .await
+        .unwrap();
+        let taze_kanit = test_imzali_kanit(|c| {
+            c["nonce"] = test_nonce(&viewer_host_id, &viewer_izleyici_id).into();
+            c["exp"] = (SIMDI + 3600).into();
+        });
+        protokol::yaz(
+            &mut w,
+            &Kontrol::MerhabaGoogle {
+                kanit: google_baglanti::Kanit(taze_kanit),
+                ad: "Eski Telefon".into(),
+            },
+        )
+        .await
+        .unwrap();
+        protokol::yaz(
+            &mut w,
+            &Kontrol::SaatSor {
+                izleyici_ms: 1_700_000_000_000,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Normal saat cevabı gelene kadar oku; arada asla KANIT_SOR SaatCevap gelmemeli.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match protokol::oku::<_, Kontrol>(&mut r).await.unwrap().unwrap() {
+                    Kontrol::SaatCevap {
+                        izleyici_ms: protokol::KANIT_SOR,
+                        host_ms,
+                    } => {
+                        panic!("Eski izleyiciye KANIT_SOR SaatCevap gönderilmemeli: host_ms={host_ms}");
+                    }
+                    Kontrol::SaatCevap {
+                        izleyici_ms: 1_700_000_000_000,
+                        ..
+                    } => break,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        // Taze kanıt yine de kabul edilmiş olmalı (ilk_kanit süresi dolunca oturum kapanmaz).
+        saat.store(SIMDI + 120, Ordering::Relaxed);
+        let bekle = std::time::Instant::now() + Duration::from_millis(350);
+        while std::time::Instant::now() < bekle {
+            if let Ok(Ok(Some(Kontrol::SaatCevap {
+                izleyici_ms: protokol::KANIT_SOR,
+                host_ms,
+            }))) = tokio::time::timeout(Duration::from_millis(50), protokol::oku::<_, Kontrol>(&mut r)).await
+            {
+                panic!("Eski izleyiciye KANIT_SOR SaatCevap gönderilmemeli: host_ms={host_ms}");
+            }
+        }
+        assert!(!host_gorev.is_finished(), "Taze kanıt eski izleyicide de kabul edilmeli");
+
+        protokol::yaz(&mut w, &Kontrol::Kapat("test bitti".into()))
+            .await
+            .unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(5), host_gorev)
+            .await
+            .unwrap();
+        ep_viewer.close().await;
+        ep_host.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn eski_host_kanit_yoklamasina_saat_ile_donerse_izleyici_yeniden_gondermez() {
+        use std::sync::atomic::AtomicUsize;
+        let (jwks, web) = test_jwks();
+        let saat = Arc::new(AtomicI64::new(SIMDI));
+        let viewer_aktif = Arc::new(AtomicBool::new(true));
+
+        let host_gizli = iroh::SecretKey::from_bytes(&[109u8; 32]);
+        let host_id = ag::kimlik_metni(host_gizli.public());
+        let host_izleyici_id = ag::kimlik_metni(iroh::SecretKey::from_bytes(&[110u8; 32]).public());
+        let viewer_dir = tempfile::tempdir().unwrap();
+        let viewer_izleyici =
+            kimlik::yukle_veya_uret(&viewer_dir.path().join(kimlik::IZLEYICI_DOSYASI)).unwrap();
+        let viewer_izleyici_id = ag::kimlik_metni(viewer_izleyici.kimlik());
+        let viewer_host_id = ag::kimlik_metni(iroh::SecretKey::from_bytes(&[111u8; 32]).public());
+
+        let ep =
+            ag::uc_nokta_kimlikli(Kurulum::YalnizYerel, true, Some(host_gizli), Some(vec![]))
+                .await
+                .unwrap();
+        let (adresler, _) = adresleri_topla(&ep, Kurulum::YalnizYerel, &[]);
+        let host_kayit = CihazKaydi {
+            v: 1,
+            sub: "test-account".into(),
+            host: host_id.clone(),
+            izleyici: host_izleyici_id,
+            ad: "Eski Host".into(),
+            platform: "windows".into(),
+            adresler,
+            relaylar: vec![],
+            son_gorulme: SIMDI,
+            erisim: true,
+        };
+        let viewer_kayit = CihazKaydi {
+            v: 1,
+            sub: "test-account".into(),
+            host: viewer_host_id.clone(),
+            izleyici: viewer_izleyici_id.clone(),
+            ad: "Telefon".into(),
+            platform: "android".into(),
+            adresler: vec![],
+            relaylar: vec![],
+            son_gorulme: SIMDI,
+            erisim: true,
+        };
+        let drive_url = sahte_drive_sunucusu(
+            "test-account".into(),
+            host_kayit,
+            viewer_kayit.clone(),
+            viewer_aktif,
+            saat.clone(),
+        )
+        .await;
+        let _temizle = Temizle(vec![viewer_host_id.clone()]);
+
+        let viewer_token_1 = test_imzali_kanit(|c| {
+            c["nonce"] = test_nonce(&viewer_host_id, &viewer_izleyici_id).into();
+            c["exp"] = (SIMDI + 60).into();
+        });
+        let viewer_erisim_1 = Erisim::test_icin(
+            viewer_token_1,
+            DriveDizin::test_icin(
+                "tok-v1".into(),
+                "test-account".into(),
+                format!("{drive_url}/files"),
+                format!("{drive_url}/upload"),
+            ),
+            viewer_kayit.clone(),
+            vec![web.into()],
+            jwks.into(),
+            saat.clone(),
+        )
+        .unwrap();
+        google_baglanti::etkinlestir(viewer_erisim_1.clone());
+
+        let yenileme_sayisi = Arc::new(AtomicUsize::new(0));
+        let yenileme_sayisi_g = yenileme_sayisi.clone();
+        let ep_g = ep.clone();
+        let eski_host = tokio::spawn(async move {
+            let conn = ep_g.accept().await.unwrap().await.unwrap();
+            let (mut w, mut r) = conn.accept_bi().await.unwrap();
+            assert!(matches!(
+                protokol::oku::<_, Kontrol>(&mut r).await.unwrap().unwrap(),
+                Kontrol::MerhabaGoogle { .. }
+            ));
+            protokol::yaz(
+                &mut w,
+                &Kontrol::Kabul {
+                    izinler: Izinler {
+                        kontrol: false,
+                        pano: false,
+                        dosya: false,
+                        oyun_kolu: false,
+                    },
+                    genislik: 80,
+                    yukseklik: 60,
+                },
+            )
+            .await
+            .unwrap();
+            // Eski host: `KANIT_SOR` yoklamasını normal saat damgasıyla yanıtlar ve kanıt onayı dönmez.
+            let bitis = tokio::time::Instant::now() + Duration::from_secs(6);
+            let mut sor_araligi = tokio::time::interval(Duration::from_millis(500));
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(bitis) => break,
+                    _ = sor_araligi.tick() => {
+                        let _ = protokol::yaz(&mut w, &Kontrol::SaatSor { izleyici_ms: protokol::KANIT_SOR }).await;
+                    }
+                    m = protokol::oku::<_, Kontrol>(&mut r) => match m {
+                        Ok(Some(Kontrol::SaatSor { izleyici_ms })) => {
+                            let _ = protokol::yaz(&mut w, &Kontrol::SaatCevap { izleyici_ms, host_ms: 1_720_000_000_000 }).await;
+                        }
+                        Ok(Some(Kontrol::MerhabaGoogle { .. })) => {
+                            yenileme_sayisi_g.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Ok(None) | Err(_) => break,
+                        _ => {}
+                    }
+                }
+            }
+        });
+
+        let mut i = izleyici::google_baglan(
+            &viewer_erisim_1,
+            &host_id,
+            viewer_dir.path(),
+            "Telefon",
+            None,
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(i.olaylar.recv().await, Some(IzleyiciOlay::Kabul { .. })) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        let viewer_token_2 = test_imzali_kanit(|c| {
+            c["nonce"] = test_nonce(&viewer_host_id, &viewer_izleyici_id).into();
+            c["exp"] = (SIMDI + 3600).into();
+        });
+        let viewer_erisim_2 = Erisim::test_icin(
+            viewer_token_2,
+            DriveDizin::test_icin(
+                "tok-v2".into(),
+                "test-account".into(),
+                format!("{drive_url}/files"),
+                format!("{drive_url}/upload"),
+            ),
+            viewer_kayit,
+            vec![web.into()],
+            jwks.into(),
+            saat,
+        )
+        .unwrap();
+        google_baglanti::etkinlestir(viewer_erisim_2);
+
+        let _ = eski_host.await.unwrap();
+        assert_eq!(
+            yenileme_sayisi.load(Ordering::SeqCst),
+            1,
+            "Eski hostta aynı yenilenen kanıt yalnızca bir kez gönderilmeli"
+        );
+        i.kapat();
+        ep.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sessiz_host_kanit_onayi_vermediginde_izleyici_geri_cekilir() {
+        use std::sync::atomic::AtomicUsize;
+        let (jwks, web) = test_jwks();
+        let saat = Arc::new(AtomicI64::new(SIMDI));
+        let viewer_aktif = Arc::new(AtomicBool::new(true));
+
+        let host_gizli = iroh::SecretKey::from_bytes(&[117u8; 32]);
+        let host_id = ag::kimlik_metni(host_gizli.public());
+        let host_izleyici_id = ag::kimlik_metni(iroh::SecretKey::from_bytes(&[118u8; 32]).public());
+        let viewer_dir = tempfile::tempdir().unwrap();
+        let viewer_izleyici =
+            kimlik::yukle_veya_uret(&viewer_dir.path().join(kimlik::IZLEYICI_DOSYASI)).unwrap();
+        let viewer_izleyici_id = ag::kimlik_metni(viewer_izleyici.kimlik());
+        let viewer_host_id = ag::kimlik_metni(iroh::SecretKey::from_bytes(&[119u8; 32]).public());
+
+        let ep =
+            ag::uc_nokta_kimlikli(Kurulum::YalnizYerel, true, Some(host_gizli), Some(vec![]))
+                .await
+                .unwrap();
+        let (adresler, _) = adresleri_topla(&ep, Kurulum::YalnizYerel, &[]);
+        let host_kayit = CihazKaydi {
+            v: 1,
+            sub: "test-account".into(),
+            host: host_id.clone(),
+            izleyici: host_izleyici_id,
+            ad: "Sessiz Host".into(),
+            platform: "windows".into(),
+            adresler,
+            relaylar: vec![],
+            son_gorulme: SIMDI,
+            erisim: true,
+        };
+        let viewer_kayit = CihazKaydi {
+            v: 1,
+            sub: "test-account".into(),
+            host: viewer_host_id.clone(),
+            izleyici: viewer_izleyici_id.clone(),
+            ad: "Telefon".into(),
+            platform: "android".into(),
+            adresler: vec![],
+            relaylar: vec![],
+            son_gorulme: SIMDI,
+            erisim: true,
+        };
+        let drive_url = sahte_drive_sunucusu(
+            "test-account".into(),
+            host_kayit,
+            viewer_kayit.clone(),
+            viewer_aktif,
+            saat.clone(),
+        )
+        .await;
+        let _temizle = Temizle(vec![viewer_host_id.clone()]);
+
+        let viewer_token_1 = test_imzali_kanit(|c| {
+            c["nonce"] = test_nonce(&viewer_host_id, &viewer_izleyici_id).into();
+            c["exp"] = (SIMDI + 60).into();
+        });
+        let viewer_erisim_1 = Erisim::test_icin(
+            viewer_token_1,
+            DriveDizin::test_icin(
+                "tok-v1".into(),
+                "test-account".into(),
+                format!("{drive_url}/files"),
+                format!("{drive_url}/upload"),
+            ),
+            viewer_kayit.clone(),
+            vec![web.into()],
+            jwks.into(),
+            saat.clone(),
+        )
+        .unwrap();
+        google_baglanti::etkinlestir(viewer_erisim_1.clone());
+
+        let yenileme_sayisi = Arc::new(AtomicUsize::new(0));
+        let yenileme_sayisi_g = yenileme_sayisi.clone();
+        let ep_g = ep.clone();
+        let sessiz_host = tokio::spawn(async move {
+            let conn = ep_g.accept().await.unwrap().await.unwrap();
+            let (mut w, mut r) = conn.accept_bi().await.unwrap();
+            assert!(matches!(
+                protokol::oku::<_, Kontrol>(&mut r).await.unwrap().unwrap(),
+                Kontrol::MerhabaGoogle { .. }
+            ));
+            protokol::yaz(
+                &mut w,
+                &Kontrol::Kabul {
+                    izinler: Izinler {
+                        kontrol: false,
+                        pano: false,
+                        dosya: false,
+                        oyun_kolu: false,
+                    },
+                    genislik: 80,
+                    yukseklik: 60,
+                },
+            )
+            .await
+            .unwrap();
+            // Host `SaatSor(KANIT_SOR)` yoklamasına da kanıt yenilemesine de hiçbir `SaatCevap(KANIT_SOR)` dönmez.
+            let bitis = tokio::time::Instant::now() + Duration::from_millis(4500);
+            let mut sor_araligi = tokio::time::interval(Duration::from_millis(500));
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(bitis) => break,
+                    _ = sor_araligi.tick() => {
+                        let _ = protokol::yaz(&mut w, &Kontrol::SaatSor { izleyici_ms: protokol::KANIT_SOR }).await;
+                    }
+                    m = protokol::oku::<_, Kontrol>(&mut r) => match m {
+                        Ok(Some(Kontrol::MerhabaGoogle { .. })) => {
+                            yenileme_sayisi_g.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Ok(None) | Err(_) => break,
+                        _ => {}
+                    }
+                }
+            }
+        });
+
+        let mut i = izleyici::google_baglan(
+            &viewer_erisim_1,
+            &host_id,
+            viewer_dir.path(),
+            "Telefon",
+            None,
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(i.olaylar.recv().await, Some(IzleyiciOlay::Kabul { .. })) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        let viewer_token_2 = test_imzali_kanit(|c| {
+            c["nonce"] = test_nonce(&viewer_host_id, &viewer_izleyici_id).into();
+            c["exp"] = (SIMDI + 3600).into();
+        });
+        let viewer_erisim_2 = Erisim::test_icin(
+            viewer_token_2,
+            DriveDizin::test_icin(
+                "tok-v2".into(),
+                "test-account".into(),
+                format!("{drive_url}/files"),
+                format!("{drive_url}/upload"),
+            ),
+            viewer_kayit,
+            vec![web.into()],
+            jwks.into(),
+            saat,
+        )
+        .unwrap();
+        google_baglanti::etkinlestir(viewer_erisim_2);
+
+        let _ = sessiz_host.await.unwrap();
+        assert_eq!(
+            yenileme_sayisi.load(Ordering::SeqCst),
+            1,
+            "5 sn geri çekilme süresince 500ms KANIT_SOR ve 2s saat_olcum tekrar göndermemeli"
+        );
+        i.kapat();
+        ep.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn devam_penceresinde_yabanci_merhaba_google_onay_acmaz_ve_asil_cihaz_onaysiz_doner() {
+        let (jwks, web) = test_jwks();
+        let saat = Arc::new(AtomicI64::new(SIMDI));
+        let viewer_aktif = Arc::new(AtomicBool::new(true));
+
+        let mut host = baslat(
+            HostAyar {
+                ad: "Devam Guvenlik Host".into(),
+                upnp: false,
+                parola: "1234567890".into(),
+                yalniz_yerel: true,
+                dosya_klasoru: None,
+                veri_klasoru: None,
+                kod_acik: true,
+            },
+            Arc::new(SahteFabrika::new(80, 60)),
+        )
+        .await
+        .unwrap();
+        let host_id = host.kimlik();
+        let host_izleyici_id = ag::kimlik_metni(iroh::SecretKey::from_bytes(&[112u8; 32]).public());
+
+        let kod = loop {
+            if let Some(HostOlay::Hazir { kod, .. }) = host.olaylar.recv().await {
+                break kod;
+            }
+        };
+        let davet = crate::kod::coz(&kod, "1234567890", crate::kod::simdi()).unwrap();
+        let hedef = ag::hedef_adres(&davet.parmak_izi, &davet.adresler, &davet.relaylar).unwrap();
+
+        let yabanci_gizli = iroh::SecretKey::from_bytes(&[113u8; 32]);
+        let ayni_hesap_baska_gizli = iroh::SecretKey::from_bytes(&[114u8; 32]);
+        let ayni_hesap_baska_izleyici = ag::kimlik_metni(ayni_hesap_baska_gizli.public());
+        let ayni_hesap_baska_host =
+            ag::kimlik_metni(iroh::SecretKey::from_bytes(&[115u8; 32]).public());
+
+        let host_kayit = CihazKaydi {
+            v: 1,
+            sub: "test-account".into(),
+            host: host_id.clone(),
+            izleyici: host_izleyici_id.clone(),
+            ad: "Ev PC".into(),
+            platform: "windows".into(),
+            adresler: davet.adresler.clone(),
+            relaylar: vec![],
+            son_gorulme: SIMDI,
+            erisim: true,
+        };
+        let ayni_hesap_baska_kayit = CihazKaydi {
+            v: 1,
+            sub: "test-account".into(),
+            host: ayni_hesap_baska_host.clone(),
+            izleyici: ayni_hesap_baska_izleyici.clone(),
+            ad: "Diger Cihaz".into(),
+            platform: "android".into(),
+            adresler: vec![],
+            relaylar: vec![],
+            son_gorulme: SIMDI,
+            erisim: true,
+        };
+        let drive_url = sahte_drive_sunucusu(
+            "test-account".into(),
+            host_kayit.clone(),
+            ayni_hesap_baska_kayit,
+            viewer_aktif,
+            saat.clone(),
+        )
+        .await;
+        let _temizle = Temizle(vec![host_id.clone()]);
+        let host_token = test_imzali_kanit(|c| {
+            c["nonce"] = test_nonce(&host_id, &host_izleyici_id).into();
+            c["exp"] = (SIMDI + 3600).into();
+        });
+        let host_erisim = Erisim::test_icin(
+            host_token,
+            DriveDizin::test_icin(
+                "tok-h".into(),
+                "test-account".into(),
+                format!("{drive_url}/files"),
+                format!("{drive_url}/upload"),
+            ),
+            host_kayit,
+            vec![web.into()],
+            jwks.into(),
+            saat,
+        )
+        .unwrap();
+        google_baglanti::etkinlestir(host_erisim);
+
+        // Asıl cihaz kodla bağlanır ve devam jetonunu alır.
+        let asil_gizli = iroh::SecretKey::from_bytes(&[116u8; 32]);
+        let ep_asil = ag::uc_nokta_kimlikli(
+            Kurulum::YalnizYerel,
+            false,
+            Some(asil_gizli.clone()),
+            Some(vec![]),
+        )
+        .await
+        .unwrap();
+        let conn_asil = ag::baglan(&ep_asil, hedef.clone(), Duration::from_secs(5))
+            .await
+            .unwrap();
+        let (mut w_a, mut r_a) = conn_asil.open_bi().await.unwrap();
+        protokol::yaz(
+            &mut w_a,
+            &Kontrol::Merhaba {
+                bilet: davet.bilet,
+                ad: "Asil Cihaz".into(),
+            },
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(host.olaylar.recv().await, Some(HostOlay::Istek { .. })) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        host.komut(HostKomut::Kabul(Izinler {
+            kontrol: false,
+            pano: false,
+            dosya: false,
+            oyun_kolu: false,
+        }))
+        .await;
+        let devam_jetonu = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut jeton = None;
+            loop {
+                match protokol::oku::<_, Kontrol>(&mut r_a).await.unwrap().unwrap() {
+                    Kontrol::DevamJetonu(j) => jeton = Some(j),
+                    Kontrol::Kabul { .. } => return jeton.expect("devam jetonu"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        // İstemsiz kopuş: host devam penceresine girer.
+        conn_asil.close(KOPUS_KODU.into(), b"ag-degisti");
+        drop((w_a, r_a));
+        ep_asil.close().await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(host.olaylar.recv().await, Some(HostOlay::YenidenBekleniyor)) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        // 1) Farklı hesapla (normalde Karar::OnaySor açıp 60 sn kilitleyen) yabancı MerhabaGoogle hemen MESGUL ile reddedilmeli.
+        let ep_yabanci = ag::uc_nokta_kimlikli(
+            Kurulum::YalnizYerel,
+            false,
+            Some(yabanci_gizli),
+            Some(vec![]),
+        )
+        .await
+        .unwrap();
+        let conn_y = ag::baglan(&ep_yabanci, hedef.clone(), Duration::from_secs(5))
+            .await
+            .unwrap();
+        let (mut w_y, mut r_y) = conn_y.open_bi().await.unwrap();
+        let yabanci_kanit = test_imzali_kanit(|c| {
+            c["sub"] = "baska-hesap".into();
+            c["nonce"] = test_nonce("h-y", "v-y").into();
+            c["exp"] = (SIMDI + 3600).into();
+        });
+        protokol::yaz(
+            &mut w_y,
+            &Kontrol::MerhabaGoogle {
+                kanit: google_baglanti::Kanit(yabanci_kanit),
+                ad: "Yabanci".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let red_y = tokio::time::timeout(Duration::from_secs(3), protokol::oku::<_, Kontrol>(&mut r_y))
+            .await
+            .expect("Yabanci MerhabaGoogle 60 sn onay istemiyle bekletmemeli")
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&red_y, Kontrol::Red(s) if s.contains("başka bir bağlantıda")),
+            "{red_y:?}"
+        );
+        conn_y.close(0u32.into(), b"tamam");
+        ep_yabanci.close().await;
+
+        // 2) Aynı hesaptan başka cihazın MerhabaGoogle isteği de devam penceresini devralmamalı.
+        let ep_baska = ag::uc_nokta_kimlikli(
+            Kurulum::YalnizYerel,
+            false,
+            Some(ayni_hesap_baska_gizli),
+            Some(vec![]),
+        )
+        .await
+        .unwrap();
+        let conn_b = ag::baglan(&ep_baska, hedef.clone(), Duration::from_secs(5))
+            .await
+            .unwrap();
+        let (mut w_b, mut r_b) = conn_b.open_bi().await.unwrap();
+        let baska_kanit = test_imzali_kanit(|c| {
+            c["nonce"] = test_nonce(&ayni_hesap_baska_host, &ayni_hesap_baska_izleyici).into();
+            c["exp"] = (SIMDI + 3600).into();
+        });
+        protokol::yaz(
+            &mut w_b,
+            &Kontrol::MerhabaGoogle {
+                kanit: google_baglanti::Kanit(baska_kanit),
+                ad: "Diger Cihaz".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let red_b = tokio::time::timeout(Duration::from_secs(3), protokol::oku::<_, Kontrol>(&mut r_b))
+            .await
+            .expect("Baska cihaz da devam penceresinde hemen reddedilmeli")
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&red_b, Kontrol::Red(s) if s.contains("başka bir bağlantıda")),
+            "{red_b:?}"
+        );
+        conn_b.close(0u32.into(), b"tamam");
+        ep_baska.close().await;
+
+        // 3) Asıl cihaz Devam ile onaysız geri döner; araya Istek girmemiş olmalı.
+        let ep_asil_donus = ag::uc_nokta_kimlikli(
+            Kurulum::YalnizYerel,
+            false,
+            Some(asil_gizli),
+            Some(vec![]),
+        )
+        .await
+        .unwrap();
+        let conn_d = ag::baglan(&ep_asil_donus, hedef, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let (mut w_d, mut r_d) = conn_d.open_bi().await.unwrap();
+        protokol::yaz(
+            &mut w_d,
+            &Kontrol::Devam {
+                jeton: devam_jetonu,
+                ad: "Asil Cihaz".into(),
+            },
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if matches!(
+                    protokol::oku::<_, Kontrol>(&mut r_d).await.unwrap().unwrap(),
+                    Kontrol::Kabul { .. }
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("Asıl cihaz onay beklemeden geri dönebilmeli");
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match host.olaylar.recv().await {
+                    Some(HostOlay::Istek { .. }) => panic!("Devam penceresinde Istek üretilmemeli"),
+                    Some(HostOlay::Baglandi { .. }) => break,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        conn_d.close(0u32.into(), b"tamam");
+        ep_asil_donus.close().await;
+        host.durdur();
     }
 }

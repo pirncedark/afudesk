@@ -89,6 +89,41 @@ async fn masaustu_loopback_kodu_alir_yanit_sir_icermez() {
 }
 
 #[test]
+fn baslat_tokio_reaktoru_olmadan_calisir_ve_sonra_kodu_alir() {
+    use afudesk_core::google_oauth::MasaustuGiris;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let giris = futures_lite::future::block_on(MasaustuGiris::baslat(
+        "test.apps.googleusercontent.com",
+        "host",
+        "viewer",
+    ))
+    .unwrap();
+    let url = Url::parse(giris.url()).unwrap();
+    let p: std::collections::HashMap<_, _> = url.query_pairs().collect();
+    let redirect = Url::parse(&p["redirect_uri"]).unwrap();
+    let port = redirect.port().unwrap();
+    let request = format!(
+        "GET /oauth2/callback?code=reactor-free-code&state={} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n",
+        p["state"]
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async move {
+        let task = tokio::spawn(async move { giris.kod_bekle().await });
+        let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"));
+        assert_eq!(task.await.unwrap().unwrap().code(), "reactor-free-code");
+    });
+}
+
+#[test]
 fn yer_tutucu_ve_gecersiz_port_baslamaz() {
     assert!(Giris::yeni("", 42, "host", "viewer").is_err());
     assert!(Giris::yeni("test.apps.googleusercontent.com", 0, "host", "viewer").is_err());

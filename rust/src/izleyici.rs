@@ -30,7 +30,16 @@ pub const BAGLANMA_SURESI: Duration = Duration::from_secs(20);
 /// Kopan bağlantıyı geri kurmak için toplam süre. Host kopuşu boşta kalma süresiyle
 /// (20 sn) fark edip `host::DEVAM_SURESI` (60 sn) bekler; bu ikisini kapsar.
 pub const YENIDEN_SURESI: Duration = Duration::from_secs(90);
-const KANIT_TEKRAR_ARALIGI: Duration = Duration::from_secs(5);
+const KANIT_ILK_BEKLEME: Duration = Duration::from_secs(5);
+const KANIT_AZAMI_BEKLEME: Duration = Duration::from_secs(300);
+const KANIT_AZAMI_DENEME: u32 = 8;
+
+fn kanit_bekleme(deneme: u32) -> Duration {
+    let sn = KANIT_ILK_BEKLEME
+        .as_secs()
+        .saturating_mul(1u64 << deneme.saturating_sub(1).min(6));
+    Duration::from_secs(sn.min(KANIT_AZAMI_BEKLEME.as_secs()))
+}
 
 fn kanit_iz(kanit: &str) -> u64 {
     use sha2::{Digest, Sha256};
@@ -401,6 +410,7 @@ pub async fn google_baglan(g: &crate::google_baglanti::Erisim, host: &str,
         son_kanit: g.kanit(),
         bekleyen_kanit: None,
         son_istek: None,
+        onay_destegi: None,
     });
     oturum_ac(kurulum_sec(&k.adresler,&k.relaylar),hedef,
         Kontrol::MerhabaGoogle {kanit:g.kanit(),ad:ad.into()},&k.ad,ad,pano,Some(veri),None,google_kimlik).await
@@ -515,12 +525,110 @@ fn terminal_oturumunu_sifirla(
     nesil.fetch_add(1, Ordering::SeqCst);
     while kuyruk.try_recv().is_ok() {}
 }
+struct BekleyenKanit {
+    kanit: crate::google_baglanti::Kanit,
+    son_gonderim: std::time::Instant,
+    deneme: u32,
+}
+
 struct GoogleKimlik {
     yerel_host: String,
     sub: String,
     son_kanit: crate::google_baglanti::Kanit,
-    bekleyen_kanit: Option<(crate::google_baglanti::Kanit, std::time::Instant)>,
+    bekleyen_kanit: Option<BekleyenKanit>,
     son_istek: Option<std::time::Instant>,
+    onay_destegi: Option<bool>,
+}
+
+impl GoogleKimlik {
+    fn kanit_gonderilmeli_mi(
+        &self,
+        yeni: &crate::google_baglanti::Kanit,
+        simdi: std::time::Instant,
+    ) -> bool {
+        if yeni == &self.son_kanit {
+            return false;
+        }
+        match &self.bekleyen_kanit {
+            None => true,
+            Some(b) if &b.kanit != yeni => true,
+            Some(b) => {
+                b.deneme < KANIT_AZAMI_DENEME
+                    && simdi.duration_since(b.son_gonderim) >= kanit_bekleme(b.deneme)
+            }
+        }
+    }
+
+    fn kanit_gonderildi(
+        &mut self,
+        yeni: crate::google_baglanti::Kanit,
+        simdi: std::time::Instant,
+    ) {
+        if self.onay_destegi == Some(false) {
+            self.son_kanit = yeni;
+            self.bekleyen_kanit = None;
+            self.son_istek = None;
+            return;
+        }
+        let deneme = match &self.bekleyen_kanit {
+            Some(b) if b.kanit == yeni => b.deneme.saturating_add(1),
+            _ => 1,
+        };
+        self.bekleyen_kanit = Some(BekleyenKanit {
+            kanit: yeni,
+            son_gonderim: simdi,
+            deneme,
+        });
+    }
+
+    fn kanit_cevabini_isle(
+        &mut self,
+        host_ms: u64,
+        yoklama_yanitlandi: &mut bool,
+        guncel_kanit: Option<crate::google_baglanti::Kanit>,
+    ) {
+        if !*yoklama_yanitlandi && host_ms == protokol::KANIT_SOR {
+            *yoklama_yanitlandi = true;
+            self.onay_destegi = Some(true);
+            return;
+        }
+        let mut eslesti = false;
+        if let Some(b) = &self.bekleyen_kanit {
+            if kanit_iz(&b.kanit.0) == host_ms {
+                self.son_kanit = b.kanit.clone();
+                self.bekleyen_kanit = None;
+                self.son_istek = None;
+                eslesti = true;
+            }
+        }
+        if let Some(yeni) = guncel_kanit {
+            if kanit_iz(&yeni.0) == host_ms {
+                self.son_kanit = yeni;
+                if self
+                    .bekleyen_kanit
+                    .as_ref()
+                    .is_some_and(|b| kanit_iz(&b.kanit.0) == host_ms)
+                {
+                    self.bekleyen_kanit = None;
+                }
+                self.son_istek = None;
+                eslesti = true;
+            }
+        }
+        if eslesti {
+            *yoklama_yanitlandi = true;
+            self.onay_destegi = Some(true);
+        } else if !*yoklama_yanitlandi {
+            // Eski host `SaatSor(KANIT_SOR)` yoklamasına normal saat damgasıyla döndü:
+            // `KANIT_SOR` kanıt onayı desteklenmiyor, bekleyen kanıtı tekrarlama.
+            *yoklama_yanitlandi = true;
+            self.onay_destegi = Some(false);
+            if let Some(b) = self.bekleyen_kanit.take() {
+                self.son_kanit = b.kanit;
+                self.son_istek = None;
+            }
+        }
+    }
 }
 
 /// Oturumu yürütür; bağlantı koparsa yeniden kurar.
@@ -698,6 +806,22 @@ impl Gozetmen {
         if protokol::yaz(w, &Kontrol::SaatSor { izleyici_ms: protokol::SES_SOR }).await.is_err() {
             return "Bağlantı koptu.".into();
         }
+        let mut kanit_yoklama_yanitlandi = false;
+        if let Some(gk) = &mut self.google_kimlik {
+            gk.onay_destegi = None;
+            gk.bekleyen_kanit = None;
+            if protokol::yaz(
+                w,
+                &Kontrol::SaatSor {
+                    izleyici_ms: protokol::KANIT_SOR,
+                },
+            )
+            .await
+            .is_err()
+            {
+                return "Bağlantı koptu.".into();
+            }
+        }
         let (gelen_tx, mut gelen_rx) = mpsc::channel::<Kontrol>(16);
         let okuyucu = tokio::spawn(async move {
             while let Ok(Some(m)) = protokol::oku::<_, Kontrol>(&mut r).await {
@@ -843,17 +967,15 @@ impl Gozetmen {
                     if let Some(gk) = &mut self.google_kimlik {
                         if let Some(g) = crate::google_baglanti::bul(&gk.yerel_host) {
                             let yeni = g.kanit();
+                            let simdi = std::time::Instant::now();
                             if g.hesap.sub() == gk.sub
                                 && g.hesap.gecerlilik_sonu() > g.simdi()
-                                && yeni != gk.son_kanit
-                                && gk.bekleyen_kanit.as_ref().is_none_or(|(k, t)| {
-                                    k != &yeni || t.elapsed() >= KANIT_TEKRAR_ARALIGI
-                                })
+                                && gk.kanit_gonderilmeli_mi(&yeni, simdi)
                             {
                                 if protokol::yaz(w, &Kontrol::MerhabaGoogle { kanit: yeni.clone(), ad: self.ad.clone() }).await.is_err() {
                                     break KOPTU.into();
                                 }
-                                gk.bekleyen_kanit = Some((yeni, std::time::Instant::now()));
+                                gk.kanit_gonderildi(yeni, simdi);
                             }
                         }
                     }
@@ -881,23 +1003,14 @@ impl Gozetmen {
                     Some(Kontrol::SaatCevap { izleyici_ms, host_ms }) => {
                         if izleyici_ms == protokol::KANIT_SOR {
                             if let Some(gk) = &mut self.google_kimlik {
-                                if let Some((bekleyen, _)) = &gk.bekleyen_kanit {
-                                    if kanit_iz(&bekleyen.0) == host_ms {
-                                        gk.son_kanit = bekleyen.clone();
-                                        gk.bekleyen_kanit = None;
-                                        gk.son_istek = None;
-                                    }
-                                }
-                                if let Some(g) = crate::google_baglanti::bul(&gk.yerel_host) {
-                                    let yeni = g.kanit();
-                                    if g.hesap.sub() == gk.sub && kanit_iz(&yeni.0) == host_ms {
-                                        gk.son_kanit = yeni;
-                                        if gk.bekleyen_kanit.as_ref().is_some_and(|(k, _)| kanit_iz(&k.0) == host_ms) {
-                                            gk.bekleyen_kanit = None;
-                                        }
-                                        gk.son_istek = None;
-                                    }
-                                }
+                                let guncel = crate::google_baglanti::bul(&gk.yerel_host)
+                                    .filter(|g| g.hesap.sub() == gk.sub)
+                                    .map(|g| g.kanit());
+                                gk.kanit_cevabini_isle(
+                                    host_ms,
+                                    &mut kanit_yoklama_yanitlandi,
+                                    guncel,
+                                );
                             }
                             continue;
                         }
@@ -933,16 +1046,14 @@ impl Gozetmen {
                             if let Some(g) = crate::google_baglanti::bul(&gk.yerel_host) {
                                 if g.hesap.sub() == gk.sub {
                                     let yeni = g.kanit();
-                                    if yeni != gk.son_kanit
-                                        && g.hesap.gecerlilik_sonu() > g.simdi()
-                                        && gk.bekleyen_kanit.as_ref().is_none_or(|(k, t)| {
-                                            k != &yeni || t.elapsed() >= Duration::from_millis(20)
-                                        })
+                                    let simdi = std::time::Instant::now();
+                                    if g.hesap.gecerlilik_sonu() > g.simdi()
+                                        && gk.kanit_gonderilmeli_mi(&yeni, simdi)
                                     {
                                         if protokol::yaz(w, &Kontrol::MerhabaGoogle { kanit: yeni.clone(), ad: self.ad.clone() }).await.is_err() {
                                             break KOPTU.into();
                                         }
-                                        gk.bekleyen_kanit = Some((yeni, std::time::Instant::now()));
+                                        gk.kanit_gonderildi(yeni, simdi);
                                     }
                                     if g.hesap.gecerlilik_sonu() <= g.simdi().saturating_add(900)
                                         && gk.son_istek.is_none_or(|t| t.elapsed() >= Duration::from_secs(15))
@@ -1107,5 +1218,112 @@ mod ses_host_testleri {
         );
         assert_eq!(fark.load(Ordering::Relaxed), -42);
         assert!(!esitlendi.load(Ordering::Relaxed));
+    }
+}
+
+#[cfg(test)]
+mod google_kanit_geri_cekilme_testleri {
+    use super::*;
+    use crate::google_baglanti::Kanit;
+
+    fn ornek_kimlik(ilk: &str) -> GoogleKimlik {
+        GoogleKimlik {
+            yerel_host: "host".into(),
+            sub: "sub".into(),
+            son_kanit: Kanit(ilk.into()),
+            bekleyen_kanit: None,
+            son_istek: None,
+            onay_destegi: None,
+        }
+    }
+
+    #[test]
+    fn kanit_bekleme_ustel_artar_ve_300_saniyede_tavan_yapar() {
+        assert_eq!(kanit_bekleme(1), Duration::from_secs(5));
+        assert_eq!(kanit_bekleme(2), Duration::from_secs(10));
+        assert_eq!(kanit_bekleme(3), Duration::from_secs(20));
+        assert_eq!(kanit_bekleme(4), Duration::from_secs(40));
+        assert_eq!(kanit_bekleme(5), Duration::from_secs(80));
+        assert_eq!(kanit_bekleme(6), Duration::from_secs(160));
+        assert_eq!(kanit_bekleme(7), Duration::from_secs(300));
+        assert_eq!(kanit_bekleme(8), Duration::from_secs(300));
+        assert_eq!(kanit_bekleme(50), Duration::from_secs(300));
+    }
+
+    #[test]
+    fn ayni_kanit_ustel_geri_cekilir_ve_ust_deneme_sinirinda_durur() {
+        let mut gk = ornek_kimlik("t1");
+        let t2 = Kanit("t2".into());
+        let mut saat = std::time::Instant::now();
+
+        assert!(gk.kanit_gonderilmeli_mi(&t2, saat));
+        gk.kanit_gonderildi(t2.clone(), saat);
+        assert_eq!(gk.bekleyen_kanit.as_ref().unwrap().deneme, 1);
+
+        for (deneme, bekleme_sn) in [(2, 5u64), (3, 10), (4, 20), (5, 40), (6, 80), (7, 160), (8, 300)] {
+            assert!(
+                !gk.kanit_gonderilmeli_mi(&t2, saat + Duration::from_secs(bekleme_sn - 1)),
+                "deneme {deneme}: {bekleme_sn} sn dolmadan gonderilmemeli"
+            );
+            saat += Duration::from_secs(bekleme_sn);
+            assert!(
+                gk.kanit_gonderilmeli_mi(&t2, saat),
+                "deneme {deneme}: {bekleme_sn} sn dolunca gonderilmeli"
+            );
+            gk.kanit_gonderildi(t2.clone(), saat);
+            assert_eq!(gk.bekleyen_kanit.as_ref().unwrap().deneme, deneme);
+        }
+
+        // Azami deneme sayısına ulaşınca aynı kanıt uzun süre geçse bile tekrar gönderilmez.
+        assert!(!gk.kanit_gonderilmeli_mi(&t2, saat + Duration::from_secs(10_000)));
+        // Yeni kanıt gelirse deneme sayacı sıfırlanır ve hemen gönderilebilir.
+        let t3 = Kanit("t3".into());
+        assert!(gk.kanit_gonderilmeli_mi(&t3, saat));
+        gk.kanit_gonderildi(t3, saat);
+        assert_eq!(gk.bekleyen_kanit.as_ref().unwrap().deneme, 1);
+    }
+
+    #[test]
+    fn eski_host_kanit_yoklamasindan_sonra_ayni_kanit_tek_sefer_gonderilir() {
+        let mut gk = ornek_kimlik("t1");
+        let mut yanitlandi = false;
+        // Eski host `SaatSor(KANIT_SOR)` yoklamasına normal saat damgası ile yanıt verir.
+        gk.kanit_cevabini_isle(1_720_000_000_000, &mut yanitlandi, Some(Kanit("t1".into())));
+        assert!(yanitlandi);
+        assert_eq!(gk.onay_destegi, Some(false));
+
+        let t2 = Kanit("t2".into());
+        let simdi = std::time::Instant::now();
+        assert!(gk.kanit_gonderilmeli_mi(&t2, simdi));
+        gk.kanit_gonderildi(t2.clone(), simdi);
+        assert_eq!(gk.son_kanit, t2);
+        assert!(gk.bekleyen_kanit.is_none());
+        assert!(!gk.kanit_gonderilmeli_mi(&t2, simdi + Duration::from_secs(600)));
+
+        // Bekleyen kanıt varken eski host yanıtı gelirse de tekrarlama durur.
+        let mut gk2 = ornek_kimlik("t1");
+        let mut yanitlandi2 = false;
+        gk2.kanit_gonderildi(t2.clone(), simdi);
+        gk2.kanit_cevabini_isle(1_720_000_000_000, &mut yanitlandi2, Some(t2.clone()));
+        assert_eq!(gk2.onay_destegi, Some(false));
+        assert_eq!(gk2.son_kanit, t2);
+        assert!(gk2.bekleyen_kanit.is_none());
+    }
+
+    #[test]
+    fn yeni_host_kanit_yoklamasi_ve_onayi_duzgun_islenir() {
+        let mut gk = ornek_kimlik("t1");
+        let mut yanitlandi = false;
+        gk.kanit_cevabini_isle(protokol::KANIT_SOR, &mut yanitlandi, Some(Kanit("t1".into())));
+        assert!(yanitlandi);
+        assert_eq!(gk.onay_destegi, Some(true));
+
+        let t2 = Kanit("t2".into());
+        let simdi = std::time::Instant::now();
+        gk.kanit_gonderildi(t2.clone(), simdi);
+        assert!(gk.bekleyen_kanit.is_some());
+        gk.kanit_cevabini_isle(kanit_iz(&t2.0), &mut yanitlandi, Some(t2.clone()));
+        assert_eq!(gk.son_kanit, t2);
+        assert!(gk.bekleyen_kanit.is_none());
     }
 }

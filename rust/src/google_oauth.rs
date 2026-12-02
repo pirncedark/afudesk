@@ -146,13 +146,15 @@ pub struct Kod {
 /// URL oluşturulmadan loopback dinleyicisi açılır. Servis/autostart kurulmaz.
 pub struct MasaustuGiris {
     giris: Giris,
-    listener: tokio::net::TcpListener,
+    listener: std::net::TcpListener,
 }
 
 impl MasaustuGiris {
     pub async fn baslat(client_id: &str, host: &str, viewer: &str) -> Sonuc<Self> {
-        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .await
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .map_err(|_| DogrulamaHatasi)?;
+        listener
+            .set_nonblocking(true)
             .map_err(|_| DogrulamaHatasi)?;
         let port = listener.local_addr().map_err(|_| DogrulamaHatasi)?.port();
         Ok(Self {
@@ -177,12 +179,13 @@ impl MasaustuGiris {
 
     async fn al(self) -> Sonuc<Kod> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let port = self
-            .listener
+        let listener =
+            tokio::net::TcpListener::from_std(self.listener).map_err(|_| DogrulamaHatasi)?;
+        let port = listener
             .local_addr()
             .map_err(|_| DogrulamaHatasi)?
             .port();
-        let (mut stream, remote) = self.listener.accept().await.map_err(|_| DogrulamaHatasi)?;
+        let (mut stream, remote) = listener.accept().await.map_err(|_| DogrulamaHatasi)?;
         if !remote.ip().is_loopback() {
             return Err(DogrulamaHatasi);
         }
