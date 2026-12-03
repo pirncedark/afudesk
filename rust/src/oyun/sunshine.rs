@@ -1073,7 +1073,7 @@ mod tests {
                 "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
                 &format!(
                     "$p = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{}')); \
-                     $acl = Get-Acl -LiteralPath $p; \
+                     $acl = [IO.File]::GetAccessControl($p); \
                      if (-not $acl.AreAccessRulesProtected) {{ exit 2 }}; \
                      $cur = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
                      $sids = @($acl.Access | ForEach-Object {{ $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }}) | Sort-Object -Unique; \
@@ -1360,7 +1360,9 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr)
             );
             let cozulmus = String::from_utf8(out.stdout).unwrap();
-            assert_eq!(Path::new(cozulmus.trim()), ozel_exe.as_path(), "{aday}");
+            let cozulmus = std::fs::canonicalize(cozulmus.trim()).unwrap();
+            let beklenen = std::fs::canonicalize(&ozel_exe).unwrap();
+            assert_eq!(cozulmus, beklenen, "{aday}");
         }
         let gecici = tempfile::tempdir().unwrap();
         let kok = gecici.path();
