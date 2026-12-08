@@ -65,6 +65,14 @@ Clipboard sharing can send copied text in both directions when the host grants p
 - A code is valid for **10 minutes** and works **once**; a new code is created after each session.
 - Nobody can see your screen without your approval. Mouse/keyboard control is a separate permission.
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). (Application in progress: current releases are not signed yet.)
+
+- Committers and reviewers: [pirncedark](https://github.com/pirncedark)
+- Approvers: [pirncedark](https://github.com/pirncedark)
+- Privacy policy: [AfuDesk Privacy Policy](https://pirncedark.github.io/afudesk/privacy.html)
+
 ## Afu family
 
 - [AfuDM](https://github.com/pirncedark/AfuDM) — download manager (Windows)
