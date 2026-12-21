@@ -1,6 +1,8 @@
 name: Linux derleme
 on:
   workflow_dispatch:
+  push:
+    branches: [linux-surum]
 jobs:
   linux:
     runs-on: ubuntu-24.04
