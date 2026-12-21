@@ -38,13 +38,17 @@ class GoogleHesap(private val activity: FlutterActivity) {
     private var authorizationResult: MethodChannel.Result? = null
     private var authorizationToken: String? = null
     private var authorizationGeneration = 0L
+    private var preAuthResult: MethodChannel.Result? = null
+    private var preAuthNonce: String? = null
+    private var preAuthId: String? = null
+    private var preAuthGeneration = 0L
 
     fun handle(call: io.flutter.plugin.common.MethodCall, result: MethodChannel.Result) {
         try {
             when (call.method) {
                 "ayarlar" -> result.success(mapOf("webClientId" to BuildConfig.GOOGLE_WEB_CLIENT_ID))
                 "giris" -> {
-                    if (pending != null || authorizationResult != null) { fail(result); return }
+                    if (pending != null || authorizationResult != null || preAuthResult != null) { fail(result); return }
                     val requestGeneration = ++generation
                     val nonce = requireNotNull(call.argument<String>("nonce"))
                     val sessiz = call.argument<Boolean>("sessiz") ?: false
@@ -53,60 +57,8 @@ class GoogleHesap(private val activity: FlutterActivity) {
                     if (!id.endsWith(".apps.googleusercontent.com")) {
                         fail(result, code = "G2"); return
                     }
-                    val option = if (sessiz) {
-                        GetGoogleIdOption.Builder()
-                            .setFilterByAuthorizedAccounts(true)
-                            .setServerClientId(id)
-                            .setAutoSelectEnabled(true)
-                            .setNonce(nonce)
-                            .build()
-                    } else {
-                        GetSignInWithGoogleOption.Builder(id).setNonce(nonce).build()
-                    }
-                    val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
-                    val signal = CancellationSignal()
-                    pending = signal
-                    manager.getCredentialAsync(activity, request, signal, executor,
-                        object : CredentialManagerCallback<GetCredentialResponse, GetCredentialException> {
-                            override fun onResult(response: GetCredentialResponse) {
-                                if (generation != requestGeneration) { fail(result); return }
-                                pending = null
-                                try {
-                                    val credential = response.credential
-                                    check(credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)
-                                    val google = GoogleIdTokenCredential.createFrom(credential.data)
-                                    authorizationResult = result
-                                    authorizationToken = google.idToken
-                                    authorizationGeneration = requestGeneration
-                                    val auth = AuthorizationRequest.builder()
-                                        .setAccount(Account(google.id, "com.google"))
-                                        .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/drive.appdata"), Scope("openid")))
-                                        .build()
-                                    Identity.getAuthorizationClient(activity).authorize(auth)
-                                        .addOnSuccessListener { value ->
-                                            if (generation != requestGeneration) return@addOnSuccessListener
-                                            try {
-                                                if (value.hasResolution()) {
-                                                    if (sessiz) {
-                                                        authorizationFailed(Exception("Silent resolution required"))
-                                                    } else {
-                                                        activity.startIntentSenderForResult(requireNotNull(value.pendingIntent).intentSender,
-                                                            805, null, 0, 0, 0)
-                                                    }
-                                                } else authorized(value)
-                                            } catch (e: Exception) { authorizationFailed(e) }
-                                        }
-                                        .addOnFailureListener { e -> if (generation == requestGeneration) authorizationFailed(e) }
-                                } catch (e: Exception) {
-                                    if (authorizationResult != null) authorizationFailed(e)
-                                    else fail(result, e)
-                                }
-                            }
-                            override fun onError(e: GetCredentialException) {
-                                if (generation == requestGeneration) pending = null
-                                fail(result, e, if (sessiz) "G6" else "G9")
-                            }
-                        })
+                    if (sessiz) kimlikAl(result, nonce, id, true, false, requestGeneration)
+                    else onYetkilendir(result, nonce, id, requestGeneration)
                 }
                 "depoOku" -> result.success(depo.oku())
                 "depoYaz" -> {
@@ -130,7 +82,105 @@ class GoogleHesap(private val activity: FlutterActivity) {
         } catch (e: Exception) { pending = null; fail(result, e) }
     }
 
+    /** Tek ekran: önce yetkilendirme (hesap seçimi + Drive izni tek Google ekranında), ardından
+     * aynı hesabın nonce'lu ID token'ı SESSİZCE alınır; Rust doğrulaması değişmedi. */
+    private fun onYetkilendir(result: MethodChannel.Result, nonce: String, id: String, requestGeneration: Long) {
+        preAuthResult = result; preAuthNonce = nonce; preAuthId = id; preAuthGeneration = requestGeneration
+        val auth = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/drive.appdata"), Scope("openid"), Scope("email")))
+            .build()
+        Identity.getAuthorizationClient(activity).authorize(auth)
+            .addOnSuccessListener { value ->
+                if (generation != requestGeneration) { preAuthTemizle(); fail(result); return@addOnSuccessListener }
+                try {
+                    if (value.hasResolution()) {
+                        activity.startIntentSenderForResult(requireNotNull(value.pendingIntent).intentSender, 806, null, 0, 0, 0)
+                    } else preAuthBitti()
+                } catch (e: Exception) { preAuthTemizle(); fail(result, e) }
+            }
+            .addOnFailureListener { e -> preAuthTemizle(); fail(result, e) }
+    }
+
+    private fun preAuthBitti() {
+        val result = preAuthResult ?: return
+        val nonce = preAuthNonce ?: return
+        val id = preAuthId ?: return
+        val g = preAuthGeneration
+        preAuthTemizle()
+        kimlikAl(result, nonce, id, false, false, g)
+    }
+
+    private fun preAuthTemizle() { preAuthResult = null; preAuthNonce = null; preAuthId = null }
+
+    private fun kimlikAl(result: MethodChannel.Result, nonce: String, id: String, sessiz: Boolean, ui: Boolean, requestGeneration: Long) {
+        val option = if (sessiz || !ui) {
+            GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(true)
+                .setServerClientId(id)
+                .setAutoSelectEnabled(true)
+                .setNonce(nonce)
+                .build()
+        } else {
+            GetSignInWithGoogleOption.Builder(id).setNonce(nonce).build()
+        }
+        val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
+        val signal = CancellationSignal()
+        pending = signal
+        manager.getCredentialAsync(activity, request, signal, executor,
+            object : CredentialManagerCallback<GetCredentialResponse, GetCredentialException> {
+                override fun onResult(response: GetCredentialResponse) {
+                    if (generation != requestGeneration) { fail(result); return }
+                    pending = null
+                    try {
+                        val credential = response.credential
+                        check(credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)
+                        val google = GoogleIdTokenCredential.createFrom(credential.data)
+                        authorizationResult = result
+                        authorizationToken = google.idToken
+                        authorizationGeneration = requestGeneration
+                        val auth = AuthorizationRequest.builder()
+                            .setAccount(Account(google.id, "com.google"))
+                            .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/drive.appdata"), Scope("openid")))
+                            .build()
+                        Identity.getAuthorizationClient(activity).authorize(auth)
+                            .addOnSuccessListener { value ->
+                                if (generation != requestGeneration) return@addOnSuccessListener
+                                try {
+                                    if (value.hasResolution()) {
+                                        if (sessiz) {
+                                            authorizationFailed(Exception("Silent resolution required"))
+                                        } else {
+                                            activity.startIntentSenderForResult(requireNotNull(value.pendingIntent).intentSender,
+                                                805, null, 0, 0, 0)
+                                        }
+                                    } else authorized(value)
+                                } catch (e: Exception) { authorizationFailed(e) }
+                            }
+                            .addOnFailureListener { e -> if (generation == requestGeneration) authorizationFailed(e) }
+                    } catch (e: Exception) {
+                        if (authorizationResult != null) authorizationFailed(e)
+                        else fail(result, e)
+                    }
+                }
+                override fun onError(e: GetCredentialException) {
+                    if (generation == requestGeneration) pending = null
+                    // Önceden yetkilendirilmiş hesap bulunamazsa (çoklu hesap vb.) görünür Google girişine düş.
+                    if (!sessiz && !ui && e is NoCredentialException) kimlikAl(result, nonce, id, false, true, requestGeneration)
+                    else fail(result, e, if (sessiz) "G6" else "G9")
+                }
+            })
+    }
+
     fun onActivityResult(requestCode: Int, data: Intent?) {
+        if (requestCode == 806 && preAuthResult != null) {
+            val r = preAuthResult!!
+            try {
+                check(generation == preAuthGeneration)
+                Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data)
+                preAuthBitti()
+            } catch (e: Exception) { preAuthTemizle(); fail(r, e, "G3") }
+            return
+        }
         if (requestCode != 805 || authorizationResult == null) return
         try {
             check(generation == authorizationGeneration)
@@ -156,7 +206,7 @@ class GoogleHesap(private val activity: FlutterActivity) {
         if (result != null) fail(result, e, "G3")
     }
 
-    fun close() { generation++; pending?.cancel(); pending = null; authorizationFailed() }
+    fun close() { generation++; pending?.cancel(); pending = null; preAuthTemizle(); authorizationFailed() }
 
     private fun fail(result: MethodChannel.Result, e: Exception? = null, code: String = "G9") {
         val status = (e as? ApiException)?.statusCode
